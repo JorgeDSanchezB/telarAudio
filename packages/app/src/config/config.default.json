@@ -29,7 +29,8 @@
     "timeoutCargaMs": 120000
   },
   "ui": {
-    "maximoSubidasSimultaneas": 3
+    "maximoSubidasSimultaneas": 3,
+    "maximoNarracionesExpres": 8
   },
   "proyectos": {
     "versionFormato": 1,
@@ -38,6 +39,52 @@
   },
   "transcripcion": {
     "modeloDefecto": "small"
+  },
+  "modoExpres": {
+    "presetPorDefecto": "cuentacuentos",
+    "presets": [
+      {
+        "id": "cuentacuentos",
+        "nombre": "Cuentacuentos",
+        "descripcion": "Hilo sereno para relato pausado: limpieza media, muletillas solo en pausas, ambiente de calma y efectos sutiles.",
+        "limpieza": { "intensidad": "media", "filtro": "afftdn" },
+        "transcripcion": { "modelo": "tiny", "idioma": "es" },
+        "muletillas": { "pausaMinimaMs": 300, "fundidoMs": 30, "modo": "solo_pausas" },
+        "sfx": { "gananciaSfxDb": -14, "desplazamientoMs": 0 },
+        "musica": { "idCatalogo": "calma", "gananciaMusicaDb": -20, "ducking": true, "gananciaDuckingDb": -10 },
+        "masterizado": { "objetivoDbfs": -3 }
+      },
+      {
+        "id": "cronica",
+        "nombre": "Crónica",
+        "descripcion": "Ritmo ágil y voz periodística: limpieza profunda, muletillas también en voz seguida, efectos presentes y ambiente discreto.",
+        "limpieza": { "intensidad": "fuerte", "filtro": "afftdn" },
+        "transcripcion": { "modelo": "tiny", "idioma": "es" },
+        "muletillas": { "pausaMinimaMs": 200, "fundidoMs": 20, "modo": "siempre" },
+        "sfx": { "gananciaSfxDb": -12, "desplazamientoMs": 0 },
+        "musica": { "idCatalogo": "calma", "gananciaMusicaDb": -18, "ducking": true, "gananciaDuckingDb": -8 },
+        "masterizado": { "objetivoDbfs": -1.5 }
+      },
+      {
+        "id": "suspenso",
+        "nombre": "Suspenso",
+        "descripcion": "Tensión creciente: limpieza ligera (conserva el aliento), ambiente de clímax, efectos que caen un instante después de la palabra.",
+        "limpieza": { "intensidad": "ligera", "filtro": "afftdn" },
+        "transcripcion": { "modelo": "tiny", "idioma": "es" },
+        "muletillas": { "pausaMinimaMs": 250, "fundidoMs": 25, "modo": "solo_pausas" },
+        "sfx": { "gananciaSfxDb": -9, "desplazamientoMs": 100 },
+        "musica": { "idCatalogo": "climax", "gananciaMusicaDb": -16, "ducking": true, "gananciaDuckingDb": -6 },
+        "masterizado": { "objetivoDbfs": -2 }
+      }
+    ],
+    "activosPorDefecto": {
+      "limpieza": true,
+      "transcripcion": true,
+      "muletillas": true,
+      "sfx": true,
+      "musica": true,
+      "masterizado": true
+    }
   },
   "catalogos": {
     "muletillas": [

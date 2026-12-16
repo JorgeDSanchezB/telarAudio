@@ -25,6 +25,7 @@ export function cargarConfig(entrada: unknown = configPorDefecto): ResultadoConf
       ffmpegMp3: base.ffmpegMp3 ?? {},
       ui: base.ui ?? {},
       proyectos: base.proyectos ?? {},
+      modoExpres: base.modoExpres ?? {},
       transcripcion: base.transcripcion ?? {},
       catalogos: base.catalogos ?? {},
     };

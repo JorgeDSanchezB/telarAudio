@@ -40,7 +40,9 @@ export type NombreIcono =
   | 'lupa'
   | 'candado'
   | 'papelera'
-  | 'abrir';
+  | 'abrir'
+  | 'aguja'
+  | 'ovillo';
 
 const TRAZOS: Record<NombreIcono, React.ReactNode> = {
   reproducir: <polygon points="7 4.5 19.5 12 7 19.5 7 4.5" fill="currentColor" stroke="none" />,
@@ -232,6 +234,24 @@ const TRAZOS: Record<NombreIcono, React.ReactNode> = {
       <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
       <line x1="10" y1="11" x2="10" y2="17" />
       <line x1="14" y1="11" x2="14" y2="17" />
+    </>
+  ),
+  aguja: (
+    <>
+      <path d="M4.5 19.5 L17 7" />
+      <ellipse cx="17.9" cy="6.1" rx="2.4" ry="1.6" transform="rotate(45 17.9 6.1)" />
+      <path d="M4.5 19.5 c 1.5 -3.5 5.5 -1.5 7 -4.5" />
+    </>
+  ),
+  ovillo: (
+    <>
+      <rect x="7" y="3" width="10" height="3.2" rx="1" />
+      <rect x="7" y="17.8" width="10" height="3.2" rx="1" />
+      <line x1="9.3" y1="6.2" x2="9.3" y2="17.8" />
+      <line x1="14.7" y1="6.2" x2="14.7" y2="17.8" />
+      <path d="M7.4 9.2 c 3.2 2 6 -1.6 9.2 0.4" />
+      <path d="M7.4 12 c 3.2 2 6 -1.6 9.2 0.4" />
+      <path d="M7.4 14.8 c 3.2 2 6 -1.6 9.2 0.4" />
     </>
   ),
 };

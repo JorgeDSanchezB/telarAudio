@@ -98,6 +98,10 @@ Al subir un archivo: 1) decodifica el navegador; si falla → 2) rescate. El res
 
 «Guardar/Abrir» (barra superior) serializa la **línea de tiempo** (con su audio embebido como base64 float32, sin pérdida, deduplicado por identidad de buffer) y los **datos de la sesión** (transcripciones con sus revisiones, tensión, colocaciones) a un único JSON versionado. El grafo NO se guarda. La carga reemplaza la línea de tiempo (el historial conserva el estado previo), restaura los datos en su ranura exacta (`RegistroDatosMemoria.importar`) y registra los audios en la biblioteca. El panel «Datos» (tercera pestaña izquierda) muestra esos datos al margen del grafo, con los mismos visores/revisores del inspector. Todo en `packages/app/src/servicios/proyectos.ts` (+ pruebas) y `estado/almacen.ts`; decisiones en ADR-016. Cuidado con `cargarConfig.ts`: su lista explícita de secciones debe incluir cualquier sección nueva del esquema.
 
+### Modo Exprés (`/expres`)
+
+Interfaz guiada de «un par de clicks»: sube narración → elige acabado (presets en `modoExpres.presets`) → «Tejer episodio». **Monta un grafo real del motor** (`servicios/expres.ts`, planificador puro con pruebas de las 64 combinaciones de módulos); no es un atajo aparte. Detalles críticos: el alineamiento temporal (SFX sobre la voz base, muletillas DESPUÉS, ver ADR-017); los conmutadores con cascada explicada (apagar transcripción arrastra a sus dependientes); «Continuar sin la etapa fallida» desactiva el módulo responsable y re-teje; la caché del motor (clave de contenido) reutiliza entre tejidos lo ya logrado; reemplazar un grafo no-exprés pide confirmación. Estado en `almacen.ts` (`EstadoExpres`, acciones `*Expres`). La ruta comparte almacén con `/`: lo tejido en exprés se refina en el estudio sin recargar.
+
 ---
 
 ## Qué NO se hace

@@ -8,6 +8,7 @@
  */
 
 import { useEffect, useMemo, useRef } from 'react';
+import Link from 'next/link';
 import type { DefinicionNodo, DatoRegistrado } from '@telar/motor';
 import { useAlmacen } from '../estado/almacen';
 import { Avisos } from './Avisos';
@@ -187,6 +188,17 @@ export function Estudio() {
           Comprobar
         </button>
         <span style={{ flex: 1 }} />
+        {/* Link (no <a href>): la navegación client-side conserva el almacén
+         * (biblioteca, grafo, línea de tiempo) entre estudio y Modo Exprés. */}
+        <Link
+          href="/expres"
+          className="tlr-boton tlr-boton-mini tlr-boton-expres"
+          title="Interfaz guiada: sube tu narración, elige un acabado y obtén un episodio terminado con un par de clicks"
+          data-testid="ir-a-modo-expres"
+        >
+          <Icono nombre="aguja" tamaño={12} />
+          Modo Exprés
+        </Link>
         <input
           ref={entradaProyecto}
           type="file"

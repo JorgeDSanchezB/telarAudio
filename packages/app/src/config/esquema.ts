@@ -60,6 +60,8 @@ const esquemaFfmpegMp3 = z.strictObject({
 
 const esquemaUi = z.strictObject({
   maximoSubidasSimultaneas: z.number().int().min(1).max(16).default(3),
+  /** Cuántas narraciones de la biblioteca se ofrecen como chips en el Modo Exprés. */
+  maximoNarracionesExpres: z.number().int().min(1).max(50).default(8),
 });
 
 const esquemaProyectos = z.strictObject({
@@ -74,6 +76,61 @@ const esquemaProyectos = z.strictObject({
 const esquemaTranscripcion = z.strictObject({
   /** Modelo Whisper por defecto del nodo (tiny/base/small). */
   modeloDefecto: z.enum(['tiny', 'base', 'small']).default('small'),
+});
+
+/**
+ * Presets del Modo Exprés: parámetros optimizados por acabado editorial.
+ * Los rangos de cada valor ESPEJAN los de los nodos que lo consumen
+ * (limpieza-ruido, transcripcion-whisper, eliminacion-muletillas,
+ * colocacion-sfx, asignacion-musica, ganancia): si un nodo cambia su rango,
+ * esta sección debe cambiar con él (los tests del planificador lo detectan).
+ */
+const esquemaPresetExpres = z.strictObject({
+  id: z.string().min(1),
+  nombre: z.string().min(1),
+  descripcion: z.string().min(1),
+  limpieza: z.strictObject({
+    intensidad: z.enum(['ligera', 'media', 'fuerte']),
+    filtro: z.enum(['afftdn', 'arnndn']),
+  }),
+  transcripcion: z.strictObject({
+    modelo: z.enum(['tiny', 'base', 'small']),
+    idioma: z.enum(['es', 'en', 'fr', 'de', 'it', 'pt']),
+  }),
+  muletillas: z.strictObject({
+    pausaMinimaMs: z.number().int().min(50).max(2000),
+    fundidoMs: z.number().int().min(0).max(200),
+    modo: z.enum(['solo_pausas', 'siempre']),
+  }),
+  sfx: z.strictObject({
+    gananciaSfxDb: z.number().min(-40).max(6),
+    desplazamientoMs: z.number().int().min(-2000).max(2000),
+  }),
+  musica: z.strictObject({
+    /** id de una entrada de catalogos.musica (se resuelve al activo real al tejer). */
+    idCatalogo: z.string().min(1),
+    gananciaMusicaDb: z.number().min(-40).max(0),
+    ducking: z.boolean(),
+    gananciaDuckingDb: z.number().min(-24).max(0),
+  }),
+  masterizado: z.strictObject({
+    objetivoDbfs: z.number().min(-30).max(0),
+  }),
+});
+
+const esquemaModoExpres = z.strictObject({
+  /** Preset seleccionado al abrir el Modo Exprés. */
+  presetPorDefecto: z.string().min(1).default('cuentacuentos'),
+  presets: z.array(esquemaPresetExpres).min(1),
+  /** Módulos activos al abrir: TODO activo por defecto (el usuario puede apagar). */
+  activosPorDefecto: z.strictObject({
+    limpieza: z.boolean(),
+    transcripcion: z.boolean(),
+    muletillas: z.boolean(),
+    sfx: z.boolean(),
+    musica: z.boolean(),
+    masterizado: z.boolean(),
+  }),
 });
 
 const esquemaCatalogoSfx = z.strictObject({
@@ -103,16 +160,48 @@ const esquemaCatalogos = z.strictObject({
   musica: z.array(esquemaCatalogoMusica),
 });
 
-export const esquemaConfigApp = z.strictObject({
-  motor: esquemaMotor,
-  backend: esquemaBackend,
-  audio: esquemaAudio,
-  lineaTiempo: esquemaLineaTiempo,
-  ffmpegMp3: esquemaFfmpegMp3,
-  ui: esquemaUi,
-  proyectos: esquemaProyectos,
-  transcripcion: esquemaTranscripcion,
-  catalogos: esquemaCatalogos,
-});
+export const esquemaConfigApp = z
+  .strictObject({
+    motor: esquemaMotor,
+    backend: esquemaBackend,
+    audio: esquemaAudio,
+    lineaTiempo: esquemaLineaTiempo,
+    ffmpegMp3: esquemaFfmpegMp3,
+    ui: esquemaUi,
+    proyectos: esquemaProyectos,
+    modoExpres: esquemaModoExpres,
+    transcripcion: esquemaTranscripcion,
+    catalogos: esquemaCatalogos,
+  })
+  .superRefine((valor, ctx) => {
+    /* Referencias cruzadas del Modo Exprés: el strictObject cubre claves
+     * desconocidas, estas reglas cubren referencias ROTAS ENTRE secciones —
+     * y fallan al ARRANCAR, no al pulsar «Tejer». */
+    const idsPresets = new Set(valor.modoExpres.presets.map((preset) => preset.id));
+    if (!idsPresets.has(valor.modoExpres.presetPorDefecto)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['modoExpres', 'presetPorDefecto'],
+        message: `«${valor.modoExpres.presetPorDefecto}» no existe en modoExpres.presets`,
+      });
+    }
+    valor.modoExpres.presets.forEach((preset, indice) => {
+      if (!valor.catalogos.musica.some((musica) => musica.id === preset.musica.idCatalogo)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['modoExpres', 'presets', indice, 'musica', 'idCatalogo'],
+          message: `La música «${preset.musica.idCatalogo}» del preset «${preset.id}» no está en catalogos.musica`,
+        });
+      }
+    });
+    const activos = valor.modoExpres.activosPorDefecto;
+    if (!activos.transcripcion && (activos.muletillas || activos.sfx || activos.musica)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['modoExpres', 'activosPorDefecto', 'transcripcion'],
+        message: 'activosPorDefecto declara dependientes de la transcripción con la transcripción apagada',
+      });
+    }
+  });
 
 export type ConfigApp = z.infer<typeof esquemaConfigApp>;

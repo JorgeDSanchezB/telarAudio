@@ -38,9 +38,23 @@ import {
 } from '@telar/linea-tiempo';
 import type { PistaTelar } from '@telar/linea-tiempo';
 import { codificarWav } from '@telar/nodos';
+import { comoTranscripcion } from '@telar/nodos';
 import { crearEstudio } from '../servicios/estudio';
 import type { Estudio } from '../servicios/estudio';
 import { descargarBlob } from '../servicios/exportacion';
+import {
+  aplicarAlternancia,
+  cascadaAlDesactivar,
+  ETIQUETAS_MODULO,
+  MODULOS_QUE_REQUIEREN_BACKEND,
+  MODULOS_QUE_REQUIEREN_TRANSCRIPCION,
+  nombrePistaMusicalEjemplo,
+  planificarGrafoExpres,
+  presetExpres,
+  resolverPistaMusical,
+  transcripcionATexto,
+} from '../servicios/expres';
+import type { ClaveModuloExpres, ModulosExpres, PlanGrafoExpres } from '../servicios/expres';
 import {
   comprobarTamañoProyecto,
   deserializarProyecto,
@@ -64,6 +78,35 @@ export interface EstadoBackend {
   version?: string;
   capacidades: string[];
   detalle?: string;
+}
+
+/** Fases del Modo Exprés (ver servicios/expres.ts y ADR-017). */
+export type FaseExpres = 'configuracion' | 'tejiendo' | 'terminado' | 'error';
+
+export interface EstadoExpres {
+  fase: FaseExpres;
+  presetId: string;
+  modulos: ModulosExpres;
+  /** Activo de la biblioteca con la narración elegida. */
+  idActivoVoz: string | null;
+  /** Plan del último tejido (para mapear etapas a nodos en vivo). */
+  plan: PlanGrafoExpres | null;
+  /** Activo con el episodio terminado (resultado). */
+  idActivoFinal: string | null;
+  /** Dato transcripcion/v1 del último tejido (vista de guion). */
+  idDatoTranscripcion: string | null;
+  /** Mensaje de usuario del primer error del tejido. */
+  error: string | null;
+  /** Módulo cuya etapa falló (para ofrecer «continuar sin ella»). */
+  moduloFallido: ClaveModuloExpres | null;
+  /** El grafo actual lo montó el Modo Exprés: re-tejer no pide confirmación. */
+  grafoDeExpres: boolean;
+}
+
+/** Confirmaciones explícitas que el usuario ya dio (avisos con acciones). */
+export interface OpcionesTejido {
+  confirmarBackend?: boolean;
+  confirmarReemplazo?: boolean;
 }
 
 interface EstadoAlmacen {
@@ -134,6 +177,23 @@ interface EstadoAlmacen {
   /** Importa a la biblioteca las pistas musicales del catálogo de ejemplo. */
   importarMusicaEjemplo: () => Promise<void>;
 
+  // ------------------------------------------------------------ modo exprés
+  expres: EstadoExpres;
+  /** Sube una narración desde el Modo Exprés y la elige como voz. */
+  subirNarracionExpres: (archivo: File) => Promise<void>;
+  /** Elige un activo ya presente en la biblioteca como narración. */
+  elegirActivoVoz: (idActivo: string) => void;
+  fijarPresetExpres: (idPreset: string) => void;
+  alternarModuloExpres: (clave: ClaveModuloExpres) => void;
+  /** Monta el grafo exprés y lo ejecuta (el «par de clicks»). */
+  tejerEpisodio: (opciones?: OpcionesTejido) => Promise<void>;
+  /** Desactiva el módulo fallido (con su cascada) y vuelve a tejer. */
+  continuarSinModulo: (clave: ClaveModuloExpres) => Promise<void>;
+  /** Vuelve a lanzar el último tejido sin cambios. */
+  reintentarTejido: () => Promise<void>;
+  /** Descarga el guion de la transcripción como .txt. */
+  descargarTranscripcionExpres: () => void;
+
   enviarALineaTiempo: (idNodo: string) => void;
   pistasEditadasDesdeMotor: (pistas: PistaTelar[]) => void;
   eliminarPistaDeTiempo: (pistaId: string) => void;
@@ -160,6 +220,18 @@ let pendienteApilar: PistaTelar[] | null = null;
 let temporizadorConfirmacion: ReturnType<typeof setTimeout> | null = null;
 /** Contador para colocar nodos nuevos en cascada (sin solapes). */
 let contadorPosicionNodo = 0;
+
+/**
+ * Cualquier edición del grafo desde el ESTUDIO invalida la bandera «el grafo
+ * actual lo montó el Modo Exprés»: el próximo tejido volverá a pedir
+ * confirmación de reemplazo (el grafo ya no es intactamente del exprés).
+ * Los movimientos de posición no cuentan: no cambian la semántica.
+ */
+function marcarGrafoEditado(): void {
+  if (useAlmacen.getState().expres.grafoDeExpres) {
+    useAlmacen.setState((estado) => ({ expres: { ...estado.expres, grafoDeExpres: false } }));
+  }
+}
 
 function posicionCascada(): { x: number; y: number } {
   const columna = contadorPosicionNodo % 3;
@@ -364,6 +436,19 @@ export const useAlmacen = create<EstadoAlmacen>((set, get) => ({
   avisos: [],
   versionDatos: 0,
 
+  expres: {
+    fase: 'configuracion',
+    presetId: '',
+    modulos: { limpieza: false, transcripcion: false, muletillas: false, sfx: false, musica: false, masterizado: false },
+    idActivoVoz: null,
+    plan: null,
+    idActivoFinal: null,
+    idDatoTranscripcion: null,
+    error: null,
+    moduloFallido: null,
+    grafoDeExpres: false,
+  },
+
   // ------------------------------------------------------------ arranque
 
   inicializar: () => {
@@ -419,7 +504,16 @@ export const useAlmacen = create<EstadoAlmacen>((set, get) => ({
       }
     });
 
-    set({ estudio, config: resultadoConfig.config });
+    set({
+      estudio,
+      config: resultadoConfig.config,
+      // El Modo Exprés abre con TODO activo y el preset por defecto (config).
+      expres: {
+        ...get().expres,
+        presetId: resultadoConfig.config.modoExpres.presetPorDefecto,
+        modulos: { ...resultadoConfig.config.modoExpres.activosPorDefecto },
+      },
+    });
     void get().verificarBackend();
     void get().importarMusicaEjemplo();
   },
@@ -453,6 +547,7 @@ export const useAlmacen = create<EstadoAlmacen>((set, get) => ({
       return;
     }
     set({ instancias: grafoActual.listarNodos(), idSeleccionado: instancia.id });
+    marcarGrafoEditado();
   },
 
   conectar: (conexion) => {
@@ -462,7 +557,9 @@ export const useAlmacen = create<EstadoAlmacen>((set, get) => ({
       set({ aristas: grafoActual.obtenerAristas() });
     } catch (error) {
       get().avisar(avisoErrorDesdeMotor(error));
+      return;
     }
+    marcarGrafoEditado();
   },
 
   cargarEjemplo: () => {
@@ -532,6 +629,7 @@ export const useAlmacen = create<EstadoAlmacen>((set, get) => ({
       aristas: grafoActual.obtenerAristas(),
       idSeleccionado: null,
     });
+    marcarGrafoEditado();
     get().avisar({
       titulo: 'Grafo de ejemplo cargado',
       detalle: 'Ejecuta el grafo y envía la Fusión a la línea de tiempo.',
@@ -576,6 +674,7 @@ export const useAlmacen = create<EstadoAlmacen>((set, get) => ({
       idSeleccionado: estado.idSeleccionado && !restantes.has(estado.idSeleccionado) ? null : estado.idSeleccionado,
       estadosNodos: Object.fromEntries(Object.entries(estado.estadosNodos).filter(([id]) => restantes.has(id))),
     }));
+    marcarGrafoEditado();
   },
 
   eliminarAristas: (ids) => {
@@ -597,6 +696,7 @@ export const useAlmacen = create<EstadoAlmacen>((set, get) => ({
       estudio.motor.restablecerEstados(id);
     }
     set({ aristas: grafoActual.obtenerAristas() });
+    marcarGrafoEditado();
   },
 
   seleccionar: (idNodo) => set({ idSeleccionado: idNodo }),
@@ -610,6 +710,7 @@ export const useAlmacen = create<EstadoAlmacen>((set, get) => ({
     set({ instancias: grafoActual.listarNodos() });
     // El cambio invalida la rama: los estados previos dejan de ser válidos.
     estudio.motor.restablecerEstados(idNodo);
+    marcarGrafoEditado();
   },
 
   reordenarEntrada: (aristaId, direccion) => {
@@ -633,6 +734,7 @@ export const useAlmacen = create<EstadoAlmacen>((set, get) => ({
     grafoActual.actualizarOrdenArista(lista[destino]!.id, ordenA);
     set({ aristas: grafoActual.obtenerAristas() });
     estudio.motor.restablecerEstados(arista.destino.nodo);
+    marcarGrafoEditado();
   },
 
   accionNodo: (idNodo, accion) => {
@@ -678,6 +780,7 @@ export const useAlmacen = create<EstadoAlmacen>((set, get) => ({
         // mostraría un "Listo" caduco (hallazgo del árbitro, ronda 1).
         estudio.motor.restablecerEstados(idNodo);
         set({ instancias: grafoActual.listarNodos(), estadosNodos: Object.fromEntries(estudio.motor.estados()) });
+        marcarGrafoEditado();
       }
       return;
     }
@@ -902,7 +1005,7 @@ export const useAlmacen = create<EstadoAlmacen>((set, get) => ({
         // Ya está (direccionado por contenido) → no duplicar.
         const duplicado = estudio.activos
           .listar()
-          .find((meta) => meta.nombre === `Música ejemplo — ${pista.nombre}.wav`);
+          .find((meta) => meta.nombre === nombrePistaMusicalEjemplo(pista.nombre));
         if (duplicado) continue;
         const buffer = await estudio.decodificador.decodificarBytes(
           bytes.slice(0).buffer.slice(0) as ArrayBuffer,
@@ -910,7 +1013,7 @@ export const useAlmacen = create<EstadoAlmacen>((set, get) => ({
         const meta = await estudio.activos.poner(
           new Blob([bytes as unknown as BlobPart], { type: 'audio/wav' }),
           {
-            nombre: `Música ejemplo — ${pista.nombre}.wav`,
+            nombre: nombrePistaMusicalEjemplo(pista.nombre),
             mime: 'audio/wav',
             duracionMs: Math.round(buffer.duration * 1000),
             tasaMuestreo: buffer.sampleRate,
@@ -1240,6 +1343,352 @@ export const useAlmacen = create<EstadoAlmacen>((set, get) => ({
     } finally {
       set({ ocupadoProyecto: false });
     }
+  },
+
+  // ---------------------------------------------------------- modo exprés
+
+  subirNarracionExpres: async (archivo) => {
+    const { estudio, expres } = get();
+    if (!estudio) return;
+    if (expres.fase === 'tejiendo' || get().ejecutando) {
+      get().avisar({
+        titulo: 'No se puede cambiar la narración mientras se teje.',
+        detalle: 'Espera a que termine o pulsa «Detener».',
+        categoria: 'validacion',
+      });
+      return;
+    }
+    const idsAntes = new Set(get().activos.map((activo) => activo.id));
+    await get().subirArchivo(archivo);
+    /* La subida es direccionada por contenido: si el archivo ya estaba, no
+     * aparece uno nuevo y lo localizamos por nombre (deduplicación honesta).
+     * Si la subida falló, subirArchivo ya avisó del error real: no duplicamos. */
+    const elegido =
+      get().activos.filter((activo) => !idsAntes.has(activo.id)).sort((a, b) => b.creadoEn - a.creadoEn)[0] ??
+      get().activos.find((activo) => activo.nombre === archivo.name);
+    if (!elegido) {
+      return;
+    }
+    set((estado) => ({
+      expres: {
+        ...estado.expres,
+        idActivoVoz: elegido.id,
+        fase: 'configuracion',
+        idActivoFinal: null,
+        idDatoTranscripcion: null,
+        error: null,
+        moduloFallido: null,
+      },
+    }));
+  },
+
+  elegirActivoVoz: (idActivo) => {
+    const { expres } = get();
+    if (expres.fase === 'tejiendo' || get().ejecutando) {
+      get().avisar({
+        titulo: 'No se puede cambiar la narración mientras se teje.',
+        detalle: 'Espera a que termine o pulsa «Detener».',
+        categoria: 'validacion',
+      });
+      return;
+    }
+    set((estado) => ({
+      expres: {
+        ...estado.expres,
+        idActivoVoz: idActivo,
+        fase: 'configuracion',
+        idActivoFinal: null,
+        idDatoTranscripcion: null,
+        error: null,
+        moduloFallido: null,
+      },
+    }));
+  },
+
+  fijarPresetExpres: (idPreset) => {
+    set((estado) => ({
+      expres: {
+        ...estado.expres,
+        presetId: idPreset,
+        fase: estado.expres.fase === 'terminado' || estado.expres.fase === 'error' ? 'configuracion' : estado.expres.fase,
+        error: null,
+        moduloFallido: null,
+      },
+    }));
+  },
+
+  alternarModuloExpres: (clave) => {
+    const { expres } = get();
+    if (expres.fase === 'tejiendo' || get().ejecutando) {
+      get().avisar({
+        titulo: 'No se puede cambiar mientras se teje.',
+        detalle: 'Espera a que termine el tejido en curso.',
+        categoria: 'validacion',
+      });
+      return;
+    }
+    /* La lógica vive en aplicarAlternancia (pura, probada): el almacén solo
+     * proyecta el resultado. */
+    const { modulos, notas } = aplicarAlternancia(expres.modulos, clave);
+    set((estado) => ({
+      expres: {
+        ...estado.expres,
+        modulos,
+        fase: estado.expres.fase === 'terminado' || estado.expres.fase === 'error' ? 'configuracion' : estado.expres.fase,
+        error: null,
+        moduloFallido: null,
+      },
+    }));
+    if (notas.length > 0) {
+      get().avisar({ titulo: `${notas.join('; ')}.`, categoria: 'exito' });
+    }
+  },
+
+  tejerEpisodio: async (opciones) => {
+    const { estudio, config } = get();
+    if (!estudio || !config || !grafoActual) {
+      return;
+    }
+    const { expres } = get();
+    if (expres.fase === 'tejiendo' || get().ejecutando) {
+      get().avisar({
+        titulo: 'Ya hay un tejido en curso.',
+        detalle: 'Espera a que termine o pulsando «Detener».',
+        categoria: 'validacion',
+      });
+      return;
+    }
+    if (!expres.idActivoVoz) {
+      get().avisar({
+        titulo: 'Primero sube tu narración.',
+        detalle: 'Arrastra o elige un archivo de audio en el paso 1.',
+        categoria: 'validacion',
+      });
+      return;
+    }
+
+    /* Aviso honesto ANTES de tejer: etapas que necesitan el backend local y
+     * este no responde. Se ofrece tejer sin ellas o intentarlo igual. */
+    const backendNecesario = MODULOS_QUE_REQUIEREN_BACKEND.filter((clave) => expres.modulos[clave]);
+    if (backendNecesario.length > 0 && get().estadoBackend?.disponible === false && !opciones?.confirmarBackend) {
+      get().avisar({
+        titulo: 'El backend local no responde y hay etapas que lo necesitan.',
+        detalle:
+          `${backendNecesario.map((clave) => ETIQUETAS_MODULO[clave]).join(' y ')} usan el backend local ` +
+          '(uvicorn con FFmpeg/Whisper). Puedes tejer sin esas etapas ahora o arrancarlo e intentarlo igual.',
+        categoria: 'temporal',
+        acciones: [
+          {
+            etiqueta: 'Tejer sin esas etapas',
+            alPulsar: () => {
+              const modulos: ModulosExpres = { ...get().expres.modulos };
+              for (const clave of backendNecesario) {
+                modulos[clave] = false;
+              }
+              for (const dependiente of cascadaAlDesactivar('transcripcion')) {
+                modulos[dependiente] = false;
+              }
+              set((estado) => ({ expres: { ...estado.expres, modulos, fase: 'configuracion' } }));
+              /* Sin confirmarReemplazo: si el grafo actual no es del Modo
+               * Exprés, la confirmación de reemplazo se sigue pidiendo. */
+              void get().tejerEpisodio({ confirmarBackend: true });
+            },
+          },
+          {
+            etiqueta: 'Intentarlo igualmente',
+            alPulsar: () => {
+              void get().tejerEpisodio({ confirmarBackend: true });
+            },
+          },
+        ],
+      });
+      return;
+    }
+
+    /* Confirmación si el tejido va a reemplazar un grafo que no es del Modo
+     * Exprés (la biblioteca y la línea de tiempo nunca se tocan). */
+    if (grafoActual.listarNodos().length > 0 && !expres.grafoDeExpres && !opciones?.confirmarReemplazo) {
+      get().avisar({
+        titulo: 'Tejer reemplazará el grafo actual del estudio.',
+        detalle:
+          'El Modo Exprés monta su propia cadena de nodos: el grafo y sus conexiones se descartan. ' +
+          'La biblioteca de archivos y la línea de tiempo se conservan.',
+        categoria: 'validacion',
+        acciones: [
+          {
+            etiqueta: 'Reemplazar y tejer',
+            alPulsar: () => {
+              void get().tejerEpisodio({ confirmarReemplazo: true, confirmarBackend: true });
+            },
+          },
+        ],
+      });
+      return;
+    }
+
+    /* Planificar (errores tipados: preset inexistente, música sin resolver,
+     * combinaciones imposibles…). */
+    let plan: PlanGrafoExpres;
+    try {
+      const preset = presetExpres(config, expres.presetId);
+      const idPistaMusical = expres.modulos.musica
+        ? (resolverPistaMusical(estudio.activos.listar(), config, preset.musica.idCatalogo) ?? '')
+        : '';
+      plan = planificarGrafoExpres(estudio.registro, {
+        activoVoz: expres.idActivoVoz,
+        idPistaMusical,
+        modulos: expres.modulos,
+        preset,
+      });
+    } catch (error) {
+      get().avisar(avisoErrorDesdeMotor(error));
+      return;
+    }
+
+    /* Montar el grafo: limpiar el anterior y añadir el plan completo. Los ids
+     * nuevos no invalidan la caché (clave de contenido): re-tejer reutiliza
+     * la transcripción y las etapas ya logradas. */
+    for (const nodo of grafoActual.listarNodos()) {
+      grafoActual.eliminarNodo(nodo.id);
+    }
+    try {
+      for (const nodo of plan.nodos) {
+        grafoActual.agregarNodo(nodo);
+      }
+      for (const conexion of plan.conexiones) {
+        grafoActual.conectar(conexion);
+      }
+    } catch (error) {
+      get().avisar(avisoErrorDesdeMotor(error));
+      return;
+    }
+    set((estado) => ({
+      instancias: grafoActual!.listarNodos(),
+      aristas: grafoActual!.obtenerAristas(),
+      estadosNodos: Object.fromEntries(estudio.motor.estados()),
+      idSeleccionado: null,
+      expres: {
+        ...estado.expres,
+        fase: 'tejiendo',
+        plan,
+        error: null,
+        moduloFallido: null,
+        idActivoFinal: null,
+        idDatoTranscripcion: null,
+        grafoDeExpres: true,
+      },
+    }));
+
+    /* Ejecutar y resolver el resultado desde las salidas del propio grafo. */
+    try {
+      const informe = await estudio.motor.ejecutar();
+      if (informe.resumen.errores > 0) {
+        const fallido = informe.nodos.find((n) => n.estado === 'error');
+        const etapa = plan.etapas.find((e) => e.idNodo === fallido?.nodoId);
+        set((estado) => ({
+          expres: {
+            ...estado.expres,
+            fase: 'error',
+            error: fallido?.error?.mensajeUsuario ?? 'El tejido terminó con errores.',
+            moduloFallido: etapa?.modulo ?? null,
+          },
+        }));
+        return;
+      }
+      const salidaFinal = estudio.motor.salidaDe(plan.idNodoFinal);
+      const audioFinal = Object.values(salidaFinal?.salidas ?? {}).find((valor) => valor.tipo === 'audio');
+      if (!audioFinal || audioFinal.tipo !== 'audio') {
+        set((estado) => ({
+          expres: {
+            ...estado.expres,
+            fase: 'error',
+            error: 'El tejido terminó pero el nodo final no produjo audio.',
+            moduloFallido: null,
+          },
+        }));
+        return;
+      }
+      let idDatoTranscripcion: string | null = null;
+      if (plan.idNodoTranscripcion) {
+        const salidaTranscripcion = estudio.motor.salidaDe(plan.idNodoTranscripcion);
+        const datoTranscripcion = Object
+          .values(salidaTranscripcion?.salidas ?? {})
+          .find((valor) => valor.tipo === 'dato');
+        if (datoTranscripcion && datoTranscripcion.tipo === 'dato') {
+          idDatoTranscripcion = datoTranscripcion.idDato;
+        }
+      }
+      set((estado) => ({
+        expres: {
+          ...estado.expres,
+          fase: 'terminado',
+          idActivoFinal: audioFinal.idActivo,
+          idDatoTranscripcion,
+        },
+      }));
+    } catch (error) {
+      if (error instanceof ErrorCancelacion) {
+        set((estado) => ({ expres: { ...estado.expres, fase: 'configuracion' } }));
+        return;
+      }
+      set((estado) => ({
+        expres: { ...estado.expres, fase: 'error', error: error instanceof Error ? error.message : String(error), moduloFallido: null },
+      }));
+      get().avisar(avisoErrorDesdeMotor(error));
+    }
+  },
+
+  continuarSinModulo: async (clave) => {
+    const { expres } = get();
+    const modulos: ModulosExpres = { ...expres.modulos, [clave]: false };
+    const enCascada = cascadaAlDesactivar(clave);
+    for (const dependiente of enCascada) {
+      modulos[dependiente] = false;
+    }
+    const apagados = [clave, ...enCascada].map((c) => `«${ETIQUETAS_MODULO[c]}»`).join(', ');
+    set((estado) => ({
+      expres: { ...estado.expres, modulos, fase: 'configuracion', error: null, moduloFallido: null },
+    }));
+    get().avisar({
+      titulo: `Re-tejiendo sin ${apagados}.`,
+      detalle: 'Lo ya tejido con éxito se reutiliza (caché por contenido).',
+      categoria: 'exito',
+    });
+    /* El usuario acaba de ver el fallo de primera mano: no repreguntamos por
+     * el backend (los módulos de backend restantes ya se intentaron). */
+    await get().tejerEpisodio({ confirmarReemplazo: true, confirmarBackend: true });
+  },
+
+  reintentarTejido: async () => {
+    await get().tejerEpisodio({ confirmarReemplazo: true, confirmarBackend: true });
+  },
+
+  descargarTranscripcionExpres: () => {
+    const { estudio, expres } = get();
+    if (!estudio || !expres.idDatoTranscripcion) {
+      get().avisar({
+        titulo: 'No hay transcripción que descargar.',
+        detalle: 'Teje con el módulo de transcripción activo primero.',
+        categoria: 'validacion',
+      });
+      return;
+    }
+    const dato = estudio.datos.obtener(expres.idDatoTranscripcion);
+    const transcripcion = comoTranscripcion(dato?.contenido);
+    if (!transcripcion) {
+      get().avisar({
+        titulo: 'La transcripción llegó mal formada.',
+        detalle: 'Vuelve a tejer para regenerarla.',
+        categoria: 'validacion',
+      });
+      return;
+    }
+    const nombreVoz = estudio.activos.obtenerMeta(expres.idActivoVoz ?? '')?.nombre ?? 'narración';
+    const base = nombreVoz.replace(/\.[a-z0-9]+$/i, '');
+    descargarBlob(
+      new Blob([transcripcionATexto(transcripcion, base)], { type: 'text/plain;charset=utf-8' }),
+      `${base} — transcripción.txt`,
+    );
   },
 
   // -------------------------------------------------------------- backend
