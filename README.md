@@ -4,6 +4,8 @@ Plataforma web unificada de **postproducción de audio para narración en españ
 
 Todo el procesamiento ligero ocurre **en tu navegador** (Chrome de escritorio). El audio que subes no sale de tu equipo. Un **backend opcional** (Python/FastAPI) ejecuta los nodos pesados (limpieza de ruido con FFmpeg y transcripción con Whisper) cuando lo arrancas.
 
+También existe como **app nativa de Windows**: un instalador `.exe` que abre Telar Audio en una ventana propia, con el backend, FFmpeg y los modelos Whisper incluidos y sin necesidad de navegador (ver «App de escritorio para Windows» y ADR-021).
+
 ---
 
 ## Qué está implementado y qué no
@@ -36,8 +38,9 @@ Todo el procesamiento ligero ocurre **en tu navegador** (Chrome de escritorio). 
 | **Masterizado por sonoridad** (RMS con compuerta + limitador de pico con anticipación, en lugar de normalizar solo el pico) | **Implementado y probado** (lógica pura + integración con backend real; corrige la voz baja cuando la grabación tiene picos aislados) | `packages/nodos/src/nucleo/sonoridad.ts` |
 | Persistencia automática entre sesiones (IndexedDB/OPFS) | **NO implementada**: los proyectos se guardan/cargan a mano con «Guardar/Abrir»; el guardado automático sigue en `docs/pending/persistencia-opfs.md` | `docs/pending/` |
 | **Limpieza de temporales y memoria** (trabajos del backend borrados al consumir el resultado, barrido de huérfanos al arrancar, TTL 30 min, tope de disco 6 GB, subida en streaming, modelo Whisper liberado tras cada transcripción, liberación de ffmpeg.wasm y del PCM por trozos) | **Implementado y probado** (pruebas del backend para borrado por DELETE, huérfanos y cupo; el arranque purgó 9,5 GB de trabajos huérfanos; ADR-020) | `backend`, `packages/app` |
+| **App de escritorio para Windows** (instalador `.exe` NSIS: ventana nativa Electron, frontend exportado servido por `app://`, backend PyInstaller como proceso hijo, FFmpeg y modelos Whisper incluidos, sin navegador) | **Implementado y verificado** (instalador `Telar-Audio-Setup-0.1.0.exe` ~831 MB; prueba de humo sobre el paquete: inicio, `/expres`, salud del backend, `crypto.subtle`, transcodificación completa, Range 206 y DELETE, 0 errores de consola; ADR-021) | `packages/escritorio`, `scripts/construir-instalador.mjs`, `backend/servidor_escritorio.py` |
 
-La lista completa de decisiones técnicas está en `docs/decisions/` (ADR-001…ADR-020).
+La lista completa de decisiones técnicas está en `docs/decisions/` (ADR-001…ADR-021).
 
 ---
 
@@ -60,6 +63,21 @@ Comandos equivalentes verificados en el entorno de generación:
 npm run build   # build de producción (Next 16 / Turbopack)
 npm start       # sirve el build de producción
 ```
+
+## App de escritorio para Windows (instalador .exe)
+
+El programa nativo se instala con un único `.exe` y **no necesita navegador, Node, Python ni FFmpeg**: incluye el estudio, el backend local (PyInstaller), FFmpeg/ffprobe y los modelos Whisper (`tiny` y `small`) que haya en `backend/modelos`. Ver ADR-021.
+
+```bash
+npm run construir:instalador   # export estático + backend PyInstaller + FFmpeg + NSIS + prueba de humo
+```
+
+- **Salida**: `packages/escritorio/dist/Telar-Audio-Setup-0.1.0.exe` (~831 MB) y `dist/win-unpacked/Telar Audio.exe` (carpeta portátil para pruebas). `packages/escritorio/build/` y `dist/` están en `.gitignore`.
+- **Requisitos de compilación**: Windows x64, Node ≥ 20.19, el venv del backend con `pyinstaller` y `Pillow` (`pip install pyinstaller pillow`), FFmpeg localizable con `TELAR_FFMPEG_DIR` o en el `PATH` (`where ffmpeg`), y al menos un modelo Whisper en `backend/modelos/whisper-<tamaño>/`. Variables útiles: `TELAR_OMITIR_BACKEND=1` reutiliza `build/backend-dist`, `TELAR_SOLO_PREPARAR=1` se queda antes del empaquetado, `TELAR_SIN_HUMO=1` omite la prueba de humo.
+- **Qué hace la app**: abre una ventana Electron propia (instancia única) que sirve el export estático desde `app://telar` y proxea `/backend` al backend hijo en un puerto libre; el backend guarda sus datos y registros en `%APPDATA%\Telar Audio` (`datos/`, `logs/backend-proceso.log`). Al cerrar se mata el backend y se borran los trabajos temporales. El instalador NSIS es por usuario, con accesos directos y desinstalador, y **no borra los datos de usuario** al desinstalar.
+- **Prueba de humo** (`TELAR_PRUEBA_HUMO=1` sobre el paquete): carga `/` y `/expres`, comprueba `/backend/api/v1/salud`, `crypto.subtle`, título y texto visible, transcodifica un WAV de 1 s en el backend, lee por `Range` (206) y lo borra; falla si hay algún error de consola.
+- **Desarrollo**: `npm run escritorio` lanza Electron contra `packages/app/out` y `build/backend-dist` (requiere haber exportado el frontend con `TELAR_ESCRITORIO=1 npm run build -w @telar/app` y compilado el backend). El `.exe` del instalador **no está firmado**: Windows SmartScreen puede avisar la primera vez («Más información → Ejecutar de todas formas»).
+- **Icono**: `scripts/generar-icono.py` (Pillow) regenera `packages/escritorio/recursos/icono.ico` y `icono.png`.
 
 ## Backend opcional (nodos pesados)
 
@@ -84,10 +102,10 @@ Configuración del backend (límites, tasa, TTL, cupo de disco, mapeos de intens
 ## Pruebas y verificación
 
 ```bash
-npm test        # 91 pruebas (motor DAG, nodos, análisis, línea de tiempo) — vitest
+npm test        # 180 pruebas (motor DAG, nodos, análisis, línea de tiempo, Modo Exprés, trozos) — vitest
 npm run tipos   # verificación de tipos (tsc --noEmit) de los 4 paquetes
 npm run build   # build de producción
-cd backend && python3 -m pytest tests/   # 23 pruebas del backend (una con Whisper real si hay modelo)
+cd backend && python3 -m pytest tests/   # 26 pruebas del backend (una con Whisper real si hay modelo)
 ```
 
 Las pruebas de integración con FFmpeg (`backend/tests/test_ffmpeg_real.py`) se saltan solas si no hay binario `ffmpeg`/`ffprobe` en el sistema.
@@ -133,15 +151,17 @@ telar-audio/
 │   ├── nodos/          # Nodos incluidos: fuente, fusión, ganancia, limpieza-ruido, transcripción, muletillas, tensión, SFX, música
 │   ├── linea-tiempo/   # Dominio del editor: operaciones puras validadas + historial undo/redo
 │   ├── ui/             # Presentación: lienzo React Flow, paleta, inspector (con visores de datos), editor de línea de tiempo
-│   └── app/            # Aplicación Next.js 16: estado (zustand), servicios/adaptadores, configuración, catálogos
+│   ├── app/            # Aplicación Next.js 16: estado (zustand), servicios/adaptadores, configuración, catálogos
+│   └── escritorio/     # App nativa Electron (ADR-021): main.cjs, icono, empaquetado NSIS; build/ y dist/ fuera del repo
 ├── backend/            # Backend opcional FastAPI (limpieza de ruido FFmpeg, transcodificación y transcripción Whisper)
+│   ├── servidor_escritorio.py  # Punto de entrada congelado con PyInstaller para la app de escritorio
 │   └── modelos/        # Modelos Whisper descargables (fuera del repo; ver README)
 ├── docs/
 │   ├── arquitectura/   # Fases 1–5: plan, modelo de datos, renderizado, inserción extensible
 │   ├── api/            # Contratos HTTP y del AudioProcessor
-│   ├── decisions/      # ADR-001…ADR-020
+│   ├── decisions/      # ADR-001…ADR-021
 │   └── pending/        # Lo no implementado (persistencia OPFS, picos en Worker), con contrato y plan
-└── scripts/            # preparar-ffmpeg.mjs
+└── scripts/            # preparar-ffmpeg.mjs, construir-instalador.mjs, generar-icono.py, contraste.js
 ```
 
 ## Solución de problemas
@@ -157,6 +177,8 @@ telar-audio/
 | La página se queda en «Cargando Telar Audio…» accediendo por IP | En desarrollo, Next 16 solo admite por defecto `localhost`: usa `http://localhost:3000` o añade tu host a `allowedDevOrigins` en `packages/app/next.config.ts`. |
 | Un audio largo (> 40 MB o > 25 min) no se puede tejer | El tejido por trozos necesita el **backend local** activo (capacidades `transcodificar`, `transcripcion` y, si aplica, `limpieza-ruido`): arranca uvicorn y pulsa «Comprobar» en el Modo Exprés. El episodio tejido por trozos se descarga en WAV (el botón MP3 y «Refinar en el estudio» quedan deshabilitados con la razón visible porque no cabe entero en el navegador). |
 | Un nodo queda «Bloqueado» | Su entrada viene de un nodo desactivado o con error: el inspector muestra el motivo exacto. Reactiva o corrige el nodo aguas arriba. |
+| En la app de escritorio, diálogo «El motor de audio no arrancó» | El backend hijo no respondió a `/api/v1/salud` en 60 s: revisa `%APPDATA%\Telar Audio\logs\backend-proceso.log`. El estudio abre igualmente, pero limpieza, transcripción y rescate de formatos fallarán con `BACKEND_NO_DISPONIBLE`. |
+| Windows SmartScreen avisa al ejecutar el instalador | El `.exe` no está firmado: «Más información → Ejecutar de todas formas». |
 | La caché muestra resultados antiguos tras cambiar algo externo | Usa «⟳ Invalidar caché» en el inspector del nodo (invalida la rama). Las revisiones de datos (excluir muletilla, corregir curva, apagar colocación) ya invalidan solas a los consumidores. |
 
 ## Notas de privacidad

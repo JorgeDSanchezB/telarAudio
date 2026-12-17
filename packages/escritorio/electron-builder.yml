@@ -1,0 +1,48 @@
+# Empaquetado del instalador de Windows (ADR-021).
+# Lo ejecuta `npm run construir:instalador` (scripts/construir-instalador.mjs),
+# que antes deja listos build/backend-dist (PyInstaller), build/ffmpeg y
+# packages/app/out (export estático de Next).
+appId: com.telar.audio
+productName: Telar Audio
+copyright: Copyright © 2026 Jorge Sánchez
+
+directories:
+  output: dist
+  buildResources: recursos
+
+files:
+  - main.cjs
+  - package.json
+  - recursos/icono.ico
+
+# Recursos que la app lee en tiempo de ejecución desde process.resourcesPath.
+extraResources:
+  - from: ../app/out
+    to: frontend
+  - from: build/backend-dist/telar-backend
+    to: backend
+  - from: build/ffmpeg
+    to: ffmpeg
+  - from: ../../backend/modelos
+    to: modelos
+
+asar: true
+compression: normal
+artifactName: Telar-Audio-Setup-${version}.${ext}
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: recursos/icono.ico
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Telar Audio
+  uninstallDisplayName: Telar Audio
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true

@@ -23,3 +23,7 @@ backend/datos/
 # Entregables
 *.zip
 .DS_Store
+
+# App de escritorio (ADR-021): artefactos de construcción
+packages/escritorio/build/
+packages/escritorio/dist/

@@ -17,7 +17,9 @@
     "test": "vitest run",
     "tipos": "tsc --noEmit -p packages/motor && tsc --noEmit -p packages/nodos && tsc --noEmit -p packages/linea-tiempo && tsc --noEmit -p packages/ui",
     "verificar": "npm run tipos && npm test && npm run build",
-    "preparar:ffmpeg": "node scripts/preparar-ffmpeg.mjs"
+    "preparar:ffmpeg": "node scripts/preparar-ffmpeg.mjs",
+    "escritorio": "npm run iniciar -w @telar/escritorio",
+    "construir:instalador": "node scripts/construir-instalador.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

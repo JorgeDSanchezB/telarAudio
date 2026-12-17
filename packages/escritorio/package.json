@@ -1,0 +1,17 @@
+{
+  "name": "@telar/escritorio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "App de escritorio de Telar Audio (Electron): ventana nativa con el estudio y el backend local como proceso hijo, sin navegador.",
+  "author": "Jorge Sánchez",
+  "productName": "Telar Audio",
+  "main": "main.cjs",
+  "scripts": {
+    "iniciar": "electron .",
+    "construir": "node ../../scripts/construir-instalador.mjs"
+  },
+  "devDependencies": {
+    "electron": "45.8.1",
+    "electron-builder": "26.18.0"
+  }
+}
