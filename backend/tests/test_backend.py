@@ -390,3 +390,135 @@ def test_transcodificar_aisla_sus_trabajos_de_limpieza(ajustes: Ajustes) -> None
         ids_ruido = {item["id"] for item in listado_ruido["items"]}
         ids_transcodificar = {item["id"] for item in listado_transcodificar["items"]}
         assert ids_ruido.isdisjoint(ids_transcodificar)
+
+
+def test_resultado_por_rangos_http(cliente: TestClient) -> None:
+    """Lectura por HTTP Range (audios largos) y DELETE sin cuerpo (204)."""
+    id_trabajo = cliente.post(
+        "/api/v1/limpieza-ruido/trabajos",
+        data={"parametros": '{"intensidad": "ligera"}'},
+        files={"archivo": ("a.wav", generar_wav(0.05), "audio/wav")},
+    ).json()["id"]
+    for _ in range(100):
+        estado = cliente.get(f"/api/v1/limpieza-ruido/trabajos/{id_trabajo}").json()
+        if estado["estado"] == "completado":
+            break
+        time.sleep(0.01)
+
+    # Salida falsa: b"RIFF-falso" (10 bytes).
+    parcial = cliente.get(
+        f"/api/v1/limpieza-ruido/trabajos/{id_trabajo}/resultado",
+        headers={"Range": "bytes=0-3"},
+    )
+    assert parcial.status_code == 206
+    assert parcial.content == b"RIFF"
+    assert parcial.headers["content-range"] == "bytes 0-3/10"
+    assert parcial.headers["accept-ranges"] == "bytes"
+
+    abierto = cliente.get(
+        f"/api/v1/limpieza-ruido/trabajos/{id_trabajo}/resultado",
+        headers={"Range": "bytes=5-"},
+    )
+    assert abierto.status_code == 206
+    assert abierto.content == b"falso"
+    assert abierto.headers["content-range"] == "bytes 5-9/10"
+
+    # Un rango más allá del final se recorta al último byte válido.
+    recortado = cliente.get(
+        f"/api/v1/limpieza-ruido/trabajos/{id_trabajo}/resultado",
+        headers={"Range": "bytes=8-9999"},
+    )
+    assert recortado.status_code == 206
+    assert recortado.content == b"so"
+    assert recortado.headers["content-range"] == "bytes 8-9/10"
+
+    fuera = cliente.get(
+        f"/api/v1/limpieza-ruido/trabajos/{id_trabajo}/resultado",
+        headers={"Range": "bytes=50-60"},
+    )
+    assert fuera.status_code == 416
+    assert fuera.headers["content-range"] == "bytes */10"
+
+    eliminado = cliente.delete(f"/api/v1/limpieza-ruido/trabajos/{id_trabajo}")
+    assert eliminado.status_code == 204
+    assert eliminado.content == b""
+
+
+# ------------------------------------------------- limpieza de temporales
+
+
+def _esperar_terminal(cliente: TestClient, id_trabajo: str, ruta: str = "limpieza-ruido") -> dict:
+    for _ in range(200):
+        estado = cliente.get(f"/api/v1/{ruta}/trabajos/{id_trabajo}").json()
+        if estado["estado"] in ("completado", "error", "cancelado"):
+            return estado
+        time.sleep(0.01)
+    raise AssertionError(f"el trabajo {id_trabajo} no terminó")
+
+
+def test_delete_de_trabajo_terminal_borra_archivos_y_registro(ajustes: Ajustes) -> None:
+    """Consumido el resultado, DELETE libera disco de inmediato (no espera TTL)."""
+    aplicacion = crear_app(ajustes=ajustes, servicio=ServicioFalso())
+    with TestClient(aplicacion) as cliente:
+        id_trabajo = cliente.post(
+            "/api/v1/limpieza-ruido/trabajos",
+            data={"parametros": '{"intensidad": "media"}'},
+            files={"archivo": ("a.wav", generar_wav(0.01), "audio/wav")},
+        ).json()["id"]
+        _esperar_terminal(cliente, id_trabajo)
+        carpeta = ajustes.dir_datos / "trabajos" / id_trabajo
+        assert carpeta.is_dir()
+        assert (carpeta / "entrada").is_file()
+
+        assert cliente.delete(f"/api/v1/limpieza-ruido/trabajos/{id_trabajo}").status_code == 204
+        assert not carpeta.exists()
+        assert cliente.get(f"/api/v1/limpieza-ruido/trabajos/{id_trabajo}").status_code == 404
+
+
+def test_arranque_borra_carpetas_huerfanas(ajustes: Ajustes) -> None:
+    """Tras un reinicio los trabajos viven en memoria: las carpetas viejas sobran."""
+    huerfana = ajustes.dir_datos / "trabajos" / "huerfano-de-ayer"
+    huerfana.mkdir(parents=True)
+    (huerfana / "salida.wav").write_bytes(b"x" * 1024)
+    aplicacion = crear_app(ajustes=ajustes, servicio=ServicioFalso())
+    with TestClient(aplicacion):
+        pass
+    assert not huerfana.exists()
+
+
+def test_limite_de_disco_evicta_trabajos_terminales(ajustes: Ajustes) -> None:
+    """Con el cupo lleno, crear un trabajo evicta primero los terminales viejos."""
+    ajustes.limite_bytes_datos_mb = 1
+
+    class ServicioGrande(ServicioFalso):
+        async def procesar(self, entrada: Path, salida: Path, parametros, reportar, cancelado) -> None:  # noqa: ANN001
+            salida.write_bytes(b"R" * 600_000)
+
+    aplicacion = crear_app(ajustes=ajustes, servicio=ServicioGrande())
+    with TestClient(aplicacion) as cliente:
+        primero = cliente.post(
+            "/api/v1/limpieza-ruido/trabajos",
+            data={"parametros": '{"intensidad": "media"}'},
+            files={"archivo": ("a.wav", generar_wav(0.01), "audio/wav")},
+        ).json()["id"]
+        _esperar_terminal(cliente, primero)
+
+        segundo = cliente.post(
+            "/api/v1/limpieza-ruido/trabajos",
+            data={"parametros": '{"intensidad": "media"}'},
+            files={"archivo": ("b.wav", generar_wav(0.01), "audio/wav")},
+        ).json()["id"]
+        _esperar_terminal(cliente, segundo)
+        # Dos trabajos de ~600 KB caben justo; el tercero obliga a evictar.
+        assert (ajustes.dir_datos / "trabajos" / primero).is_dir()
+
+        tercero = cliente.post(
+            "/api/v1/limpieza-ruido/trabajos",
+            data={"parametros": '{"intensidad": "media"}'},
+            files={"archivo": ("c.wav", generar_wav(0.01), "audio/wav")},
+        ).json()["id"]
+        _esperar_terminal(cliente, tercero)
+
+        assert cliente.get(f"/api/v1/limpieza-ruido/trabajos/{primero}").status_code == 404
+        assert not (ajustes.dir_datos / "trabajos" / primero).exists()
+        assert (ajustes.dir_datos / "trabajos" / tercero).is_dir()

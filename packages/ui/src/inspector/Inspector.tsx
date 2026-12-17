@@ -171,6 +171,16 @@ export function Inspector(props: PropsInspector) {
                     ))}
                   </select>
                 ) : null}
+                {parametro.tipo === 'texto' ? (
+                  <input
+                    id={`param-${parametro.clave}`}
+                    type="text"
+                    maxLength={parametro.maxLongitud ?? 256}
+                    placeholder={parametro.defecto}
+                    value={typeof valor(parametro.clave) === 'string' ? (valor(parametro.clave) as string) : parametro.defecto}
+                    onChange={(evento) => props.onCambiarParametro(parametro.clave, evento.target.value)}
+                  />
+                ) : null}
                 {parametro.tipo === 'activo' ? (
                   <select
                     id={`param-${parametro.clave}`}

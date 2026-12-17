@@ -86,7 +86,11 @@ export function ModoExpres() {
   const continuarSin = useAlmacen((estado) => estado.continuarSinModulo);
   const cancelarEjecucion = useAlmacen((estado) => estado.cancelarEjecucion);
   const descargarTranscripcion = useAlmacen((estado) => estado.descargarTranscripcionExpres);
+  const descargarTranscripcionJson = useAlmacen((estado) => estado.descargarTranscripcionJsonExpres);
+  const cargarTranscripcion = useAlmacen((estado) => estado.cargarTranscripcionExpres);
+  const quitarTranscripcion = useAlmacen((estado) => estado.quitarTranscripcionExpres);
   const exportarActivoMp3 = useAlmacen((estado) => estado.exportarActivoMp3);
+  const descargarActivo = useAlmacen((estado) => estado.descargarActivo);
   const enviarALineaTiempo = useAlmacen((estado) => estado.enviarALineaTiempo);
   const verificarBackend = useAlmacen((estado) => estado.verificarBackend);
   const avisar = useAlmacen((estado) => estado.avisar);
@@ -130,6 +134,8 @@ export function ModoExpres() {
 
   /* --- URL del audio resultado (con revocado al desmontar/cambiar) --- */
   const idActivoFinal = expres.idActivoFinal;
+  /** Episodio tejido por trozos: demasiado grande para el editor o ffmpeg.wasm. */
+  const finalTroceado = idActivoFinal?.startsWith('troceado-') ?? false;
   const [urlAudio, setUrlAudio] = useState<string | null>(null);
   useEffect(() => {
     let revocado = false;
@@ -180,6 +186,7 @@ export function ModoExpres() {
 
   /* --- subida (drag & drop o selector) --- */
   const refEntradaArchivo = useRef<HTMLInputElement | null>(null);
+  const refEntradaTranscripcion = useRef<HTMLInputElement | null>(null);
   const [arrastrando, setArrastrando] = useState(false);
   const alRecibirArchivo = (lista: FileList | null): void => {
     const archivo = lista?.[0];
@@ -441,7 +448,9 @@ export function ModoExpres() {
                     <span className="tlr-exp-preset-nombre">{preset.nombre}</span>
                     <span className="tlr-exp-preset-descripcion">{preset.descripcion}</span>
                     <span className="tlr-exp-preset-specs">
-                      whisper {preset.transcripcion.modelo} · música «{preset.musica.idCatalogo}» · sfx {preset.sfx.gananciaSfxDb} dB
+                      whisper {preset.transcripcion.modelo} · música{' '}
+                      {preset.musica.variarPorTension ? 'según la tensión' : `«${preset.musica.idCatalogo}»`} · sfx{' '}
+                      {preset.sfx.gananciaSfxDb} dB
                     </span>
                     {seleccionado ? (
                       <span className="tlr-exp-preset-marca" aria-hidden="true">
@@ -459,7 +468,9 @@ export function ModoExpres() {
                 const activo = expres.modulos[modulo.clave];
                 const requiereTranscripcion = MODULOS_QUE_REQUIEREN_TRANSCRIPCION.includes(modulo.clave);
                 const bloqueado = requiereTranscripcion && !expres.modulos.transcripcion;
-                const requiereBackend = MODULOS_QUE_REQUIEREN_BACKEND.includes(modulo.clave);
+                const requiereBackend =
+                  MODULOS_QUE_REQUIEREN_BACKEND.includes(modulo.clave) &&
+                  !(modulo.clave === 'transcripcion' && expres.transcripcionSubida !== null);
                 return (
                   <li
                     key={modulo.clave}
@@ -486,7 +497,9 @@ export function ModoExpres() {
                       <span className="tlr-exp-modulo-detalle">
                         {bloqueado
                           ? 'Necesita la transcripción: actívala para usar este módulo.'
-                          : modulo.descripcion}
+                          : modulo.clave === 'transcripcion' && expres.transcripcionSubida
+                            ? `Usando «${expres.transcripcionSubida.nombre}»: se omite Whisper.`
+                            : modulo.descripcion}
                       </span>
                     </span>
                     <button
@@ -513,6 +526,64 @@ export function ModoExpres() {
                 );
               })}
             </ul>
+
+            <div className="tlr-exp-transcripcion" data-testid="transcripcion-archivo">
+              <span className="tlr-exp-biblioteca-etiqueta">
+                <Icono nombre="disco" tamaño={12} />
+                ¿Ya tienes la transcripción? Sáltate Whisper subiendo su JSON.
+              </span>
+              {expres.transcripcionSubida ? (
+                <div className="tlr-exp-narracion">
+                  <span className="tlr-exp-narracion-icono">
+                    <Icono nombre="exito" tamaño={16} />
+                  </span>
+                  <span className="tlr-exp-narracion-datos">
+                    <span className="tlr-exp-narracion-nombre">{expres.transcripcionSubida.nombre}</span>
+                    <span className="tlr-exp-narracion-meta">
+                      {expres.transcripcionSubida.segmentos} segmento(s) · {expres.transcripcionSubida.palabras} palabra(s) · se omite Whisper
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    className="tlr-boton tlr-boton-mini"
+                    onClick={() => quitarTranscripcion()}
+                    disabled={enTejido}
+                    title={enTejido ? 'Espera a que termine el tejido en curso.' : 'Descartar la transcripción cargada (se volverá a usar Whisper)'}
+                    data-testid="quitar-transcripcion"
+                  >
+                    Quitar
+                  </button>
+                </div>
+              ) : (
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="tlr-boton tlr-boton-mini"
+                    onClick={() => refEntradaTranscripcion.current?.click()}
+                    disabled={enTejido}
+                    title="Carga un JSON transcripcion/v1 descargado de una prueba anterior para no volver a ejecutar Whisper"
+                    data-testid="subir-transcripcion"
+                  >
+                    <Icono nombre="subir" tamaño={12} />
+                    Subir transcripción .json
+                  </button>
+                  <span className="tlr-exp-paso-nota" style={{ margin: 0 }}>
+                    Al terminar un tejido puedes descargarla en «Transcripción .json» y reutilizarla aquí.
+                  </span>
+                  <input
+                    ref={refEntradaTranscripcion}
+                    type="file"
+                    accept=".json,application/json"
+                    style={{ display: 'none' }}
+                    onChange={(evento) => {
+                      const archivo = evento.target.files?.[0];
+                      if (archivo) void cargarTranscripcion(archivo);
+                      evento.target.value = '';
+                    }}
+                  />
+                </div>
+              )}
+            </div>
           </div>
         </section>
 
@@ -644,7 +715,11 @@ export function ModoExpres() {
               <div className="tlr-exp-resultado" data-testid="resultado">
                 <div className="tlr-exp-resultado-cabecera">
                   <p className="tlr-exp-resultado-titulo">Episodio tejido</p>
-                  <p className="tlr-exp-resultado-sub">Escucha, descarga o refina en el estudio.</p>
+                  <p className="tlr-exp-resultado-sub">
+                    {finalTroceado
+                      ? 'Escucha o descarga el WAV. Se tejió por trozos: demasiado largo para abrirlo entero en el estudio.'
+                      : 'Escucha, descarga o refina en el estudio.'}
+                  </p>
                 </div>
 
                 <div className="tlr-exp-reproductor">
@@ -742,23 +817,58 @@ export function ModoExpres() {
                   <button
                     type="button"
                     className="tlr-boton"
+                    onClick={() => descargarTranscripcionJson()}
+                    disabled={!transcripcion}
+                    title={
+                      transcripcion
+                        ? 'Guarda la transcripción completa en JSON para reutilizarla en otra prueba sin Whisper'
+                        : 'El tejido actual no generó transcripción'
+                    }
+                    data-testid="descargar-transcripcion-json"
+                  >
+                    <Icono nombre="disco" tamaño={13} />
+                    Transcripción .json
+                  </button>
+                  <button
+                    type="button"
+                    className="tlr-boton"
                     onClick={() => expres.idActivoFinal && void exportarActivoMp3(expres.idActivoFinal)}
-                    disabled={ocupadoMp3}
-                    title="Convierte el episodio a MP3 (primera carga tarda unos segundos)"
+                    disabled={ocupadoMp3 || finalTroceado}
+                    title={
+                      finalTroceado
+                        ? 'El episodio es demasiado grande para convertirlo a MP3 en el navegador; descárgalo en WAV.'
+                        : 'Convierte el episodio a MP3 (primera carga tarda unos segundos)'
+                    }
                   >
                     <Icono nombre="descargar" tamaño={13} />
                     {ocupadoMp3 ? 'Convirtiendo MP3…' : 'Descargar MP3'}
                   </button>
                   <button
                     type="button"
+                    className="tlr-boton"
+                    onClick={() => expres.idActivoFinal && descargarActivo(expres.idActivoFinal)}
+                    disabled={!expres.idActivoFinal}
+                    title="Descarga el episodio en WAV sin recodificar"
+                  >
+                    <Icono nombre="descargar" tamaño={13} />
+                    Descargar WAV
+                  </button>
+                  <button
+                    type="button"
                     className="tlr-exp-boton-primario"
                     onClick={() => {
+                      if (finalTroceado) return;
                       if (expres.plan) {
                         enviarALineaTiempo(expres.plan.idNodoFinal);
                       }
                       router.push('/');
                     }}
-                    title="Lleva el episodio a la línea de tiempo y abre el estudio para afinarlo"
+                    disabled={finalTroceado}
+                    title={
+                      finalTroceado
+                        ? 'Este episodio se tejió por trozos y no cabe entero en el editor del estudio. Descárgalo en WAV.'
+                        : 'Lleva el episodio a la línea de tiempo y abre el estudio para afinarlo'
+                    }
                   >
                     Refinar en el estudio
                     <Icono nombre="enviar" tamaño={13} />

@@ -20,13 +20,14 @@ import { GrafoDag } from '@telar/motor';
 import type {
   Arista,
   CategoriaError,
+  EstadoNodo,
   EstadoNodoDetalle,
   InformeEjecucion,
   InstanciaNodo,
   MetadatosActivo,
   ValorParametro,
 } from '@telar/motor';
-import { ErrorCancelacion, ErrorMotor, ErrorTemporal, ErrorValidacion } from '@telar/motor';
+import { ErrorCancelacion, ErrorConfiguracion, ErrorMotor, ErrorTemporal, ErrorValidacion } from '@telar/motor';
 import type { AccionNodo } from '@telar/ui';
 import { Historial } from '@telar/linea-tiempo';
 import {
@@ -38,7 +39,7 @@ import {
 } from '@telar/linea-tiempo';
 import type { PistaTelar } from '@telar/linea-tiempo';
 import { codificarWav } from '@telar/nodos';
-import { comoTranscripcion } from '@telar/nodos';
+import { comoTranscripcion, TIPO_DATO_TRANSCRIPCION } from '@telar/nodos';
 import { crearEstudio } from '../servicios/estudio';
 import type { Estudio } from '../servicios/estudio';
 import { descargarBlob } from '../servicios/exportacion';
@@ -63,6 +64,8 @@ import {
 } from '../servicios/proyectos';
 import { cargarConfig } from '../config/cargarConfig';
 import type { ConfigApp } from '../config/esquema';
+import { ErrorTroceo, tejerPorTrozos } from '../servicios/troceo';
+import { parsearCabeceraWav } from '../servicios/trozos';
 
 export interface Aviso {
   id: string;
@@ -83,12 +86,23 @@ export interface EstadoBackend {
 /** Fases del Modo Exprés (ver servicios/expres.ts y ADR-017). */
 export type FaseExpres = 'configuracion' | 'tejiendo' | 'terminado' | 'error';
 
+/** Transcripción subida por el usuario para saltarse Whisper (JSON transcripcion/v1). */
+export interface TranscripcionSubidaExpres {
+  idDato: string;
+  nombre: string;
+  duracionMs: number;
+  segmentos: number;
+  palabras: number;
+}
+
 export interface EstadoExpres {
   fase: FaseExpres;
   presetId: string;
   modulos: ModulosExpres;
   /** Activo de la biblioteca con la narración elegida. */
   idActivoVoz: string | null;
+  /** Transcripción cargada desde archivo (sustituye a Whisper cuando existe). */
+  transcripcionSubida: TranscripcionSubidaExpres | null;
   /** Plan del último tejido (para mapear etapas a nodos en vivo). */
   plan: PlanGrafoExpres | null;
   /** Activo con el episodio terminado (resultado). */
@@ -185,6 +199,10 @@ interface EstadoAlmacen {
   elegirActivoVoz: (idActivo: string) => void;
   fijarPresetExpres: (idPreset: string) => void;
   alternarModuloExpres: (clave: ClaveModuloExpres) => void;
+  /** Carga un JSON de transcripción (transcripcion/v1) para omitir Whisper. */
+  cargarTranscripcionExpres: (archivo: File) => Promise<void>;
+  /** Descarta la transcripción cargada (se volverá a usar Whisper). */
+  quitarTranscripcionExpres: () => void;
   /** Monta el grafo exprés y lo ejecuta (el «par de clicks»). */
   tejerEpisodio: (opciones?: OpcionesTejido) => Promise<void>;
   /** Desactiva el módulo fallido (con su cascada) y vuelve a tejer. */
@@ -193,6 +211,8 @@ interface EstadoAlmacen {
   reintentarTejido: () => Promise<void>;
   /** Descarga el guion de la transcripción como .txt. */
   descargarTranscripcionExpres: () => void;
+  /** Descarga la transcripción completa como .json (reutilizable en otra prueba). */
+  descargarTranscripcionJsonExpres: () => void;
 
   enviarALineaTiempo: (idNodo: string) => void;
   pistasEditadasDesdeMotor: (pistas: PistaTelar[]) => void;
@@ -220,6 +240,8 @@ let pendienteApilar: PistaTelar[] | null = null;
 let temporizadorConfirmacion: ReturnType<typeof setTimeout> | null = null;
 /** Contador para colocar nodos nuevos en cascada (sin solapes). */
 let contadorPosicionNodo = 0;
+/** Cancelación del tejido por trozos en curso (el motor tiene la suya). */
+let controlTroceo: AbortController | null = null;
 
 /**
  * Cualquier edición del grafo desde el ESTUDIO invalida la bandera «el grafo
@@ -392,6 +414,62 @@ async function rescatarAWav(
   });
 }
 
+/**
+ * Subida de audios largos (más de `audio.trozos.umbralSubidaLargaMb`): no se
+ * decodifica el archivo en el navegador. Se transcodifica a WAV en el backend
+ * local (FFmpeg), se registra el activo original en la biblioteca y se guarda
+ * una referencia remota al WAV (que se lee por rangos al tejer por trozos).
+ */
+async function subirArchivoLargo(get: () => EstadoAlmacen, estudio: Estudio, archivo: File): Promise<void> {
+  const avisar = get().avisar;
+  const salud = await estudio.clienteBackend.verificar();
+  if (!salud.disponible || !(salud.capacidades ?? []).includes('transcodificar')) {
+    throw new ErrorConfiguracion({
+      codigo: 'BACKEND_NO_DISPONIBLE',
+      mensaje: 'Los audios largos necesitan el backend local (capacidad transcodificar).',
+      mensajeUsuario:
+        `«${archivo.name}» supera ${estudio.config.audio.trozos.umbralSubidaLargaMb} MB: los audios largos se preparan ` +
+        'por trozos con el backend local (FFmpeg). Arranca el backend con "uvicorn app.main:app --port 8000" desde ' +
+        'la carpeta backend/ y vuelve a subirlo.',
+      reintentable: false,
+    });
+  }
+  avisar({
+    titulo: `«${archivo.name}»: audio largo (${(archivo.size / (1024 * 1024)).toFixed(1)} MB).`,
+    detalle: 'Preparando la versión WAV por trozos en el backend local (FFmpeg)…',
+    categoria: 'exito',
+  });
+  const idTrabajo = await estudio.clienteBackend.crearTrabajoRemoto({
+    capacidad: 'transcodificar',
+    datos: archivo,
+    parametrosNodo: {},
+  });
+  const { bytes, total } = await estudio.clienteBackend.leerResultadoRango('transcodificar', idTrabajo, 0, 65535);
+  const cabecera = parsearCabeceraWav(bytes, total);
+  const mime = archivo.type || 'audio/mp4';
+  await estudio.activos.ponerRemoto(
+    new Blob([archivo as unknown as BlobPart], { type: mime }),
+    {
+      nombre: archivo.name,
+      mime,
+      duracionMs: cabecera.duracionMs,
+      tasaMuestreo: cabecera.tasaMuestreo,
+      canales: cabecera.canales,
+      bytes: archivo.size,
+      origen: 'subida',
+    },
+    { base: estudio.config.backend.url, capacidad: 'transcodificar', idTrabajo },
+  );
+  useAlmacen.setState({ activos: estudio.activos.listar() });
+  const minutos = Math.floor(cabecera.duracionMs / 60000);
+  const segundos = Math.floor((cabecera.duracionMs % 60000) / 1000);
+  avisar({
+    titulo: `«${archivo.name}» añadido a la biblioteca (${minutos} min ${segundos} s) — audio largo.`,
+    detalle: 'Se tejerá por trozos en el Modo Exprés, sin cargar el audio entero en el navegador.',
+    categoria: 'exito',
+  });
+}
+
 function confirmarPendiente(): void {
   if (temporizadorConfirmacion !== null) {
     clearTimeout(temporizadorConfirmacion);
@@ -441,6 +519,7 @@ export const useAlmacen = create<EstadoAlmacen>((set, get) => ({
     presetId: '',
     modulos: { limpieza: false, transcripcion: false, muletillas: false, sfx: false, musica: false, masterizado: false },
     idActivoVoz: null,
+    transcripcionSubida: null,
     plan: null,
     idActivoFinal: null,
     idDatoTranscripcion: null,
@@ -814,6 +893,7 @@ export const useAlmacen = create<EstadoAlmacen>((set, get) => ({
   },
 
   cancelarEjecucion: () => {
+    controlTroceo?.abort();
     get().estudio?.motor.cancelar();
   },
 
@@ -840,6 +920,15 @@ export const useAlmacen = create<EstadoAlmacen>((set, get) => ({
   subirArchivo: async (archivo) => {
     const { estudio } = get();
     if (!estudio) return;
+    const trozosConfig = estudio.config.audio.trozos;
+    if (trozosConfig.habilitado && archivo.size > trozosConfig.umbralSubidaLargaMb * 1024 * 1024) {
+      try {
+        await subirArchivoLargo(get, estudio, archivo);
+      } catch (error) {
+        get().avisar(avisoErrorDesdeMotor(error));
+      }
+      return;
+    }
     try {
       const bytes = await archivo.arrayBuffer();
       // decodeAudioData DESPRENDE el ArrayBuffer (queda a longitud 0):
@@ -908,7 +997,15 @@ export const useAlmacen = create<EstadoAlmacen>((set, get) => ({
       });
       return;
     }
+    // Un activo remoto (audio largo) apunta a un trabajo del backend con su
+    // WAV transcodificado: al borrarlo de la biblioteca se libera también ese
+    // trabajo (hasta ~1,6 GB por narración de 2 h) y su buffer decodificado.
+    const remoto = estudio.activos.obtenerRemoto(idActivo);
     estudio.activos.eliminar(idActivo);
+    estudio.decodificador.olvidar(idActivo);
+    if (remoto) {
+      void estudio.clienteBackend.eliminarTrabajo(remoto.capacidad, remoto.idTrabajo);
+    }
     set({ activos: estudio.activos.listar() });
   },
 
@@ -999,30 +1096,27 @@ export const useAlmacen = create<EstadoAlmacen>((set, get) => ({
     if (catalogo.length === 0) return;
     for (const pista of catalogo) {
       try {
+        const nombre = nombrePistaMusicalEjemplo(pista.nombre, pista.ruta);
+        // Ya está (direccionado por contenido) → no duplicar.
+        const duplicado = estudio.activos.listar().find((meta) => meta.nombre === nombre);
+        if (duplicado) continue;
         const respuesta = await fetch(pista.ruta);
         if (!respuesta.ok) continue;
         const bytes = new Uint8Array(await respuesta.arrayBuffer());
-        // Ya está (direccionado por contenido) → no duplicar.
-        const duplicado = estudio.activos
-          .listar()
-          .find((meta) => meta.nombre === nombrePistaMusicalEjemplo(pista.nombre));
-        if (duplicado) continue;
-        const buffer = await estudio.decodificador.decodificarBytes(
-          bytes.slice(0).buffer.slice(0) as ArrayBuffer,
-        );
-        const meta = await estudio.activos.poner(
-          new Blob([bytes as unknown as BlobPart], { type: 'audio/wav' }),
-          {
-            nombre: nombrePistaMusicalEjemplo(pista.nombre),
-            mime: 'audio/wav',
-            duracionMs: Math.round(buffer.duration * 1000),
-            tasaMuestreo: buffer.sampleRate,
-            canales: buffer.numberOfChannels,
-            bytes: bytes.byteLength,
-            origen: 'subida',
-          },
-        );
-        estudio.decodificador.registrarEnCache(meta.id, buffer);
+        // Sin decodificar al arrancar: las pistas reales duran minutos y
+        // decodificarlas todas llenaría la RAM. Se decodifican al usarlas
+        // (asignacion-musica) y aquí solo se registran los bytes.
+        const extension = /\.[a-z0-9]+$/i.exec(pista.ruta)?.[0]?.toLowerCase() ?? '.mp3';
+        const mime = extension === '.wav' ? 'audio/wav' : 'audio/mpeg';
+        await estudio.activos.poner(new Blob([bytes as unknown as BlobPart], { type: mime }), {
+          nombre,
+          mime,
+          duracionMs: null,
+          tasaMuestreo: null,
+          canales: null,
+          bytes: bytes.byteLength,
+          origen: 'subida',
+        });
         set({ activos: estudio.activos.listar() });
       } catch {
         // Las pistas de ejemplo son opcionales: si falta el archivo, la
@@ -1373,6 +1467,7 @@ export const useAlmacen = create<EstadoAlmacen>((set, get) => ({
       expres: {
         ...estado.expres,
         idActivoVoz: elegido.id,
+        transcripcionSubida: null,
         fase: 'configuracion',
         idActivoFinal: null,
         idDatoTranscripcion: null,
@@ -1396,6 +1491,7 @@ export const useAlmacen = create<EstadoAlmacen>((set, get) => ({
       expres: {
         ...estado.expres,
         idActivoVoz: idActivo,
+        transcripcionSubida: null,
         fase: 'configuracion',
         idActivoFinal: null,
         idDatoTranscripcion: null,
@@ -1468,8 +1564,12 @@ export const useAlmacen = create<EstadoAlmacen>((set, get) => ({
     }
 
     /* Aviso honesto ANTES de tejer: etapas que necesitan el backend local y
-     * este no responde. Se ofrece tejer sin ellas o intentarlo igual. */
-    const backendNecesario = MODULOS_QUE_REQUIEREN_BACKEND.filter((clave) => expres.modulos[clave]);
+     * este no responde. Se ofrece tejer sin ellas o intentarlo igual. La
+     * transcripción subida por el usuario no necesita backend (no usa Whisper). */
+    const usaTranscripcionSubida = expres.modulos.transcripcion && expres.transcripcionSubida !== null;
+    const backendNecesario = MODULOS_QUE_REQUIEREN_BACKEND.filter(
+      (clave) => expres.modulos[clave] && !(clave === 'transcripcion' && usaTranscripcionSubida),
+    );
     if (backendNecesario.length > 0 && get().estadoBackend?.disponible === false && !opciones?.confirmarBackend) {
       get().avisar({
         titulo: 'El backend local no responde y hay etapas que lo necesitan.',
@@ -1528,22 +1628,29 @@ export const useAlmacen = create<EstadoAlmacen>((set, get) => ({
 
     /* Planificar (errores tipados: preset inexistente, música sin resolver,
      * combinaciones imposibles…). */
-    let plan: PlanGrafoExpres;
-    try {
-      const preset = presetExpres(config, expres.presetId);
-      const idPistaMusical = expres.modulos.musica
-        ? (resolverPistaMusical(estudio.activos.listar(), config, preset.musica.idCatalogo) ?? '')
-        : '';
-      plan = planificarGrafoExpres(estudio.registro, {
-        activoVoz: expres.idActivoVoz,
-        idPistaMusical,
-        modulos: expres.modulos,
-        preset,
-      });
-    } catch (error) {
-      get().avisar(avisoErrorDesdeMotor(error));
+    const preparado = (() => {
+      try {
+        const preset = presetExpres(config, expres.presetId);
+        const idPistaMusical = expres.modulos.musica
+          ? (resolverPistaMusical(estudio.activos.listar(), config, preset.musica.idCatalogo) ?? '')
+          : '';
+        const plan = planificarGrafoExpres(estudio.registro, {
+          activoVoz: expres.idActivoVoz,
+          idPistaMusical,
+          idTranscripcionSubida: usaTranscripcionSubida ? expres.transcripcionSubida!.idDato : null,
+          modulos: expres.modulos,
+          preset,
+        });
+        return { preset, idPistaMusical, plan };
+      } catch (error) {
+        get().avisar(avisoErrorDesdeMotor(error));
+        return null;
+      }
+    })();
+    if (!preparado) {
       return;
     }
+    const { preset, idPistaMusical, plan } = preparado;
 
     /* Montar el grafo: limpiar el anterior y añadir el plan completo. Los ids
      * nuevos no invalidan la caché (clave de contenido): re-tejer reutiliza
@@ -1578,6 +1685,145 @@ export const useAlmacen = create<EstadoAlmacen>((set, get) => ({
         grafoDeExpres: true,
       },
     }));
+
+    /* Audios largos (o activos remotos): tejido por trozos en vez de ejecutar
+     * el grafo en el navegador (que decodificaría la voz entera en memoria). */
+    const metaVoz = estudio.activos.obtenerMeta(expres.idActivoVoz);
+    const esActivoRemoto =
+      estudio.activos.obtenerRemoto(expres.idActivoVoz) !== undefined || expres.idActivoVoz.startsWith('remoto-');
+    const duracionVozMs = metaVoz?.duracionMs ?? null;
+    const porTrozos =
+      config.audio.trozos.habilitado &&
+      (esActivoRemoto || (duracionVozMs !== null && duracionVozMs > config.audio.trozos.umbralDuracionMs));
+
+    if (porTrozos) {
+      const salud = await estudio.clienteBackend.verificar();
+      const capacidades = salud.capacidades ?? [];
+      const faltan: string[] = [];
+      if (!salud.disponible) {
+        faltan.push('el backend local');
+      } else {
+        if (!capacidades.includes('transcodificar')) faltan.push('la capacidad transcodificar');
+        if (expres.modulos.transcripcion && !usaTranscripcionSubida && !capacidades.includes('transcripcion')) {
+          faltan.push('la capacidad transcripcion');
+        }
+        if (expres.modulos.limpieza && !capacidades.includes('limpieza-ruido')) faltan.push('la capacidad limpieza-ruido');
+      }
+      if (faltan.length > 0) {
+        const mensaje =
+          `Este audio es largo y se teje por trozos con el backend local, pero falta ${faltan.join(', ')}. ` +
+          'Arranca el backend (cd backend && uvicorn app.main:app --port 8000) y vuelve a intentarlo.';
+        set((estado) => ({
+          ejecutando: false,
+          expres: { ...estado.expres, fase: 'error', error: mensaje, moduloFallido: null },
+        }));
+        get().avisar({
+          titulo: 'El backend local no está listo para tejer por trozos.',
+          detalle: mensaje,
+          categoria: 'configuracion',
+        });
+        return;
+      }
+      const control = new AbortController();
+      controlTroceo = control;
+      set({ ejecutando: true });
+      try {
+        const idPorTipo = new Map(plan.nodos.map((nodo) => [nodo.tipo, nodo.id]));
+        /* El tejido por trozos reporta la etapa como «transcripcion-whisper»;
+         * con transcripción subida el nodo del plan es «transcripcion-archivo»:
+         * ambas claves apuntan al mismo nodo para que la UI muestre su estado. */
+        const nodoTranscripcion = plan.nodos.find(
+          (nodo) => nodo.tipo === 'transcripcion-whisper' || nodo.tipo === 'transcripcion-archivo',
+        );
+        if (nodoTranscripcion) {
+          idPorTipo.set('transcripcion-whisper', nodoTranscripcion.id);
+          idPorTipo.set('transcripcion-archivo', nodoTranscripcion.id);
+        }
+        const marcarEtapa = (tipo: string, estado: EstadoNodo, progreso?: number, mensaje?: string): void => {
+          const idNodo = idPorTipo.get(tipo);
+          if (!idNodo) return;
+          set((actual) => {
+            const previo = actual.estadosNodos[idNodo];
+            return {
+              estadosNodos: {
+                ...actual.estadosNodos,
+                [idNodo]: {
+                  ...previo,
+                  estado,
+                  ...(progreso !== undefined ? { progreso } : {}),
+                  ...(mensaje !== undefined ? { mensajeProgreso: mensaje } : {}),
+                  ...(estado === 'ejecutando' ? { iniciadoEn: previo?.iniciadoEn ?? Date.now() } : {}),
+                  ...(estado === 'listo' || estado === 'error' ? { finalizadoEn: Date.now() } : {}),
+                },
+              },
+            };
+          });
+        };
+        const trozosAprox =
+          duracionVozMs !== null ? Math.ceil(duracionVozMs / config.audio.trozos.duracionTrozoMs) : null;
+        get().avisar({
+          titulo: 'Tejiendo por trozos el audio largo.',
+          detalle:
+            `Se procesa${trozosAprox ? ` en ${trozosAprox} trozo(s) de ${Math.round(config.audio.trozos.duracionTrozoMs / 60000)} min` : ' por trozos'} ` +
+            'en el backend local, sin cargar el audio entero en el navegador.',
+          categoria: 'exito',
+        });
+        const resultado = await tejerPorTrozos({
+          estudio,
+          config,
+          preset,
+          modulos: expres.modulos,
+          plan,
+          idActivoVoz: expres.idActivoVoz,
+          idPistaMusical,
+          idDatoTranscripcionSubida: usaTranscripcionSubida ? expres.transcripcionSubida!.idDato : null,
+          marcarEtapa,
+          senal: control.signal,
+        });
+        set((estado) => ({
+          ejecutando: false,
+          activos: estudio.activos.listar(),
+          expres: {
+            ...estado.expres,
+            fase: 'terminado',
+            idActivoFinal: resultado.idActivoFinal,
+            idDatoTranscripcion: resultado.idDatoTranscripcion,
+            error: null,
+            moduloFallido: null,
+          },
+        }));
+        get().avisar({
+          titulo: 'Episodio tejido por trozos.',
+          detalle: 'Puedes escucharlo y descargarlo en WAV; es demasiado largo para abrirlo entero en el editor del estudio.',
+          categoria: 'exito',
+        });
+      } catch (error) {
+        if (error instanceof ErrorCancelacion) {
+          set((estado) => ({ ejecutando: false, expres: { ...estado.expres, fase: 'configuracion' } }));
+          return;
+        }
+        if (error instanceof ErrorTroceo) {
+          set((estado) => ({
+            ejecutando: false,
+            expres: { ...estado.expres, fase: 'error', error: error.mensajeUsuario, moduloFallido: error.modulo },
+          }));
+          return;
+        }
+        set((estado) => ({
+          ejecutando: false,
+          expres: {
+            ...estado.expres,
+            fase: 'error',
+            error: error instanceof Error ? error.message : String(error),
+            moduloFallido: null,
+          },
+        }));
+        get().avisar(avisoErrorDesdeMotor(error));
+      } finally {
+        if (controlTroceo === control) controlTroceo = null;
+      }
+      return;
+    }
 
     /* Ejecutar y resolver el resultado desde las salidas del propio grafo. */
     try {
@@ -1688,6 +1934,130 @@ export const useAlmacen = create<EstadoAlmacen>((set, get) => ({
     descargarBlob(
       new Blob([transcripcionATexto(transcripcion, base)], { type: 'text/plain;charset=utf-8' }),
       `${base} — transcripción.txt`,
+    );
+  },
+
+  cargarTranscripcionExpres: async (archivo) => {
+    const { estudio, config, expres } = get();
+    if (!estudio || !config) return;
+    if (expres.fase === 'tejiendo' || get().ejecutando) {
+      get().avisar({
+        titulo: 'No se puede cambiar la transcripción mientras se teje.',
+        detalle: 'Espera a que termine o pulsa «Detener».',
+        categoria: 'validacion',
+      });
+      return;
+    }
+    let json: unknown;
+    try {
+      json = JSON.parse(await archivo.text()) as unknown;
+    } catch (error) {
+      get().avisar({
+        titulo: 'El archivo no es un JSON válido.',
+        detalle: `«${archivo.name}» no se pudo leer como JSON: ${error instanceof Error ? error.message : String(error)}`,
+        categoria: 'validacion',
+      });
+      return;
+    }
+    const transcripcion = comoTranscripcion(json);
+    if (!transcripcion) {
+      get().avisar({
+        titulo: 'El archivo no es una transcripción de Telar.',
+        detalle:
+          'Se esperaba un JSON transcripcion/v1. Descárgalo con «Transcripción .json» al terminar una prueba y vuelve a subirlo.',
+        categoria: 'validacion',
+      });
+      return;
+    }
+    const metaVoz = expres.idActivoVoz ? estudio.activos.obtenerMeta(expres.idActivoVoz) : undefined;
+    if (metaVoz?.duracionMs !== null && metaVoz?.duracionMs !== undefined) {
+      const diferenciaMs = Math.abs(transcripcion.duracionMs - metaVoz.duracionMs);
+      if (diferenciaMs > config.transcripcion.toleranciaDuracionMs) {
+        get().avisar({
+          titulo: 'La transcripción no coincide con la narración elegida.',
+          detalle:
+            `La transcripción dura ${Math.round(transcripcion.duracionMs / 1000)} s y «${metaVoz.nombre}» dura ` +
+            `${Math.round(metaVoz.duracionMs / 1000)} s (tolerancia ${Math.round(config.transcripcion.toleranciaDuracionMs / 1000)} s). ` +
+            'Sube la transcripción de este mismo audio.',
+          categoria: 'validacion',
+        });
+        return;
+      }
+    }
+    const dato = await estudio.datos.registrar(TIPO_DATO_TRANSCRIPCION, transcripcion);
+    const palabras =
+      transcripcion.estadisticas?.palabras ??
+      transcripcion.segmentos.reduce((total, segmento) => total + segmento.palabras.length, 0);
+    set((estado) => ({
+      versionDatos: estado.versionDatos + 1,
+      expres: {
+        ...estado.expres,
+        transcripcionSubida: {
+          idDato: dato.idDato,
+          nombre: archivo.name,
+          duracionMs: transcripcion.duracionMs,
+          segmentos: transcripcion.segmentos.length,
+          palabras,
+        },
+        fase:
+          estado.expres.fase === 'terminado' || estado.expres.fase === 'error'
+            ? 'configuracion'
+            : estado.expres.fase,
+        idActivoFinal: null,
+        idDatoTranscripcion: null,
+        error: null,
+        moduloFallido: null,
+      },
+    }));
+    get().avisar({
+      titulo: 'Transcripción cargada: se omite Whisper.',
+      detalle: `«${archivo.name}» · ${transcripcion.segmentos.length} segmento(s) · ${palabras} palabra(s).`,
+      categoria: 'exito',
+    });
+  },
+
+  quitarTranscripcionExpres: () => {
+    set((estado) => ({
+      expres: {
+        ...estado.expres,
+        transcripcionSubida: null,
+        fase:
+          estado.expres.fase === 'terminado' || estado.expres.fase === 'error'
+            ? 'configuracion'
+            : estado.expres.fase,
+        idActivoFinal: null,
+        idDatoTranscripcion: null,
+        error: null,
+        moduloFallido: null,
+      },
+    }));
+  },
+
+  descargarTranscripcionJsonExpres: () => {
+    const { estudio, expres } = get();
+    const idDato = expres.idDatoTranscripcion ?? expres.transcripcionSubida?.idDato ?? null;
+    if (!estudio || !idDato) {
+      get().avisar({
+        titulo: 'No hay transcripción que descargar.',
+        detalle: 'Teje con el módulo de transcripción activo primero.',
+        categoria: 'validacion',
+      });
+      return;
+    }
+    const transcripcion = comoTranscripcion(estudio.datos.obtener(idDato)?.contenido);
+    if (!transcripcion) {
+      get().avisar({
+        titulo: 'La transcripción llegó mal formada.',
+        detalle: 'Vuelve a tejer para regenerarla.',
+        categoria: 'validacion',
+      });
+      return;
+    }
+    const nombreVoz = estudio.activos.obtenerMeta(expres.idActivoVoz ?? '')?.nombre ?? 'narración';
+    const base = nombreVoz.replace(/\.[a-z0-9]+$/i, '');
+    descargarBlob(
+      new Blob([JSON.stringify(transcripcion)], { type: 'application/json;charset=utf-8' }),
+      `${base} — transcripción.json`,
     );
   },
 

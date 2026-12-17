@@ -72,6 +72,11 @@ export interface EntradaPlanExpres {
   activoVoz: string;
   /** Activo de música resuelto (ver resolverPistaMusical). Vacío si la música está inactiva. */
   idPistaMusical: string;
+  /**
+   * Id del dato transcripcion/v1 cargado por el usuario (JSON subido): si se
+   * indica, el grafo usa `transcripcion-archivo` en vez de Whisper.
+   */
+  idTranscripcionSubida?: string | null;
   modulos: ModulosExpres;
   preset: PresetExpres;
 }
@@ -97,8 +102,9 @@ export function presetExpres(config: ConfigApp, id: string): PresetExpres {
  * del catálogo. Contrato COMPARTIDO entre `importarMusicaEjemplo` (que la
  * crea) y `resolverPistaMusical` (que la busca): si cambia, cambia aquí.
  */
-export function nombrePistaMusicalEjemplo(nombreCatalogo: string): string {
-  return `Música ejemplo — ${nombreCatalogo}.wav`;
+export function nombrePistaMusicalEjemplo(nombre: string, ruta: string): string {
+  const extension = /\.[a-z0-9]+$/i.exec(ruta)?.[0] ?? '.mp3';
+  return `Música ejemplo — ${nombre}${extension}`;
 }
 
 /**
@@ -122,7 +128,7 @@ export function resolverPistaMusical(
       reintentable: false,
     });
   }
-  const esperado = nombrePistaMusicalEjemplo(entrada.nombre);
+  const esperado = nombrePistaMusicalEjemplo(entrada.nombre, entrada.ruta);
   return activos.find((meta) => meta.nombre === esperado)?.id ?? null;
 }
 
@@ -166,6 +172,11 @@ function conEtapas(tipoPorId: Map<string, string>): EtapaExpres[] {
     'transcripcion-whisper': {
       titulo: 'Transcripción',
       detalle: 'Whisper escucha y anota cada palabra con su tiempo',
+      modulo: 'transcripcion',
+    },
+    'transcripcion-archivo': {
+      titulo: 'Transcripción',
+      detalle: 'Reutiliza la transcripción cargada (se omite Whisper)',
       modulo: 'transcripcion',
     },
     'colocacion-sfx': {
@@ -223,7 +234,7 @@ export function planificarGrafoExpres(registro: RegistroNodos, entrada: EntradaP
       reintentable: false,
     });
   }
-  if (modulos.musica && entrada.idPistaMusical.length === 0) {
+  if (modulos.musica && !preset.musica.variarPorTension && entrada.idPistaMusical.length === 0) {
     throw new ErrorConfiguracion({
       codigo: 'EXPRES_SIN_MUSICA_EN_BIBLIOTECA',
       mensaje: 'Música activa sin pista musical en la biblioteca.',
@@ -280,12 +291,21 @@ export function planificarGrafoExpres(registro: RegistroNodos, entrada: EntradaP
   // --- rama de datos (fila superior) ---
   let idTranscripcion: string | null = null;
   if (modulos.transcripcion) {
-    idTranscripcion = crear(
-      'transcripcion-whisper',
-      { x: 680, y: 40 },
-      { modelo: preset.transcripcion.modelo, idioma: preset.transcripcion.idioma },
-    );
-    enlazar(idVozBase, puertoVozBase, idTranscripcion, 'entrada');
+    if (entrada.idTranscripcionSubida) {
+      // Transcripción ya disponible en la sesión: se omite Whisper (y su backend).
+      idTranscripcion = crear(
+        'transcripcion-archivo',
+        { x: 680, y: 40 },
+        { idDato: entrada.idTranscripcionSubida },
+      );
+    } else {
+      idTranscripcion = crear(
+        'transcripcion-whisper',
+        { x: 680, y: 40 },
+        { modelo: preset.transcripcion.modelo, idioma: preset.transcripcion.idioma },
+      );
+      enlazar(idVozBase, puertoVozBase, idTranscripcion, 'entrada');
+    }
   }
 
   // --- cadena de enriquecimiento (vuelve a la fila inferior) ---
@@ -325,6 +345,7 @@ export function planificarGrafoExpres(registro: RegistroNodos, entrada: EntradaP
       { x: 1360, y: 240 },
       {
         pista: entrada.idPistaMusical,
+        variarPorTension: preset.musica.variarPorTension,
         gananciaMusicaDb: preset.musica.gananciaMusicaDb,
         ducking: preset.musica.ducking,
         gananciaDuckingDb: preset.musica.gananciaDuckingDb,
@@ -338,7 +359,15 @@ export function planificarGrafoExpres(registro: RegistroNodos, entrada: EntradaP
 
   let idFinal = idVoz;
   if (modulos.masterizado) {
-    const idGanancia = crear('ganancia', { x: 1700, y: 240 }, { modo: 'normalizar_pico', objetivoDbfs: preset.masterizado.objetivoDbfs });
+    const idGanancia = crear(
+      'ganancia',
+      { x: 1700, y: 240 },
+      {
+        modo: 'normalizar_sonoridad',
+        objetivoRmsDb: preset.masterizado.objetivoRmsDb,
+        picoMaximoDbfs: preset.masterizado.picoMaximoDbfs,
+      },
+    );
     enlazar(idVoz, puertoVoz, idGanancia, 'entrada');
     idFinal = idGanancia;
   }

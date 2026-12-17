@@ -12,6 +12,13 @@ const configuracion: NextConfig = {
   // Solo desarrollo: orígenes desde los que se pueden pedir recursos de dev
   // (chunks, HMR). Si sirves la app tras un proxy, añade aquí su dominio.
   allowedDevOrigins: ['localhost', '127.0.0.1'],
+  experimental: {
+    // Next corta por defecto en 10 MB el cuerpo que pasa por sus rewrites; el
+    // backend acepta subidas de hasta 200 MB (`max_bytes_subida`), así que el
+    // proxy debe holgarlas (más margen para el envoltorio multipart). Sin esto
+    // cualquier audio >10 MB fallaba con "socket hang up" al transcodificar.
+    proxyClientMaxBodySize: '210mb',
+  },
   async rewrites() {
     // El backend opcional (uvicorn en 127.0.0.1:8000) se consume a través de
     // la ruta "/backend" del propio Next (config `backend.url`): así funciona

@@ -14,7 +14,21 @@
     "backoffBaseMs": 400
   },
   "audio": {
-    "tasaMuestreo": 48000
+    "tasaMuestreo": 48000,
+    "trozos": {
+      "habilitado": true,
+      "umbralDuracionMs": 1500000,
+      "duracionTrozoMs": 300000,
+      "umbralSubidaLargaMb": 40,
+      "maxBytesLecturaMb": 16
+    },
+    "sfx": {
+      "separacionMinimaMs": 4000
+    },
+    "musica": {
+      "crucePistasMs": 1500,
+      "duracionMinimaSeccionMs": 90000
+    }
   },
   "lineaTiempo": {
     "limiteHistorial": 100,
@@ -38,7 +52,8 @@
     "prefijoNombre": "proyecto-telar"
   },
   "transcripcion": {
-    "modeloDefecto": "small"
+    "modeloDefecto": "small",
+    "toleranciaDuracionMs": 5000
   },
   "modoExpres": {
     "presetPorDefecto": "cuentacuentos",
@@ -47,34 +62,100 @@
         "id": "cuentacuentos",
         "nombre": "Cuentacuentos",
         "descripcion": "Hilo sereno para relato pausado: limpieza media, muletillas solo en pausas, ambiente de calma y efectos sutiles.",
-        "limpieza": { "intensidad": "media", "filtro": "afftdn" },
-        "transcripcion": { "modelo": "tiny", "idioma": "es" },
-        "muletillas": { "pausaMinimaMs": 300, "fundidoMs": 30, "modo": "solo_pausas" },
-        "sfx": { "gananciaSfxDb": -14, "desplazamientoMs": 0 },
-        "musica": { "idCatalogo": "calma", "gananciaMusicaDb": -20, "ducking": true, "gananciaDuckingDb": -10 },
-        "masterizado": { "objetivoDbfs": -3 }
+        "limpieza": {
+          "intensidad": "media",
+          "filtro": "afftdn"
+        },
+        "transcripcion": {
+          "modelo": "tiny",
+          "idioma": "es"
+        },
+        "muletillas": {
+          "pausaMinimaMs": 300,
+          "fundidoMs": 30,
+          "modo": "solo_pausas"
+        },
+        "sfx": {
+          "gananciaSfxDb": -10,
+          "desplazamientoMs": 0
+        },
+        "musica": {
+          "idCatalogo": "calma-1",
+          "variarPorTension": true,
+          "gananciaMusicaDb": -18,
+          "ducking": true,
+          "gananciaDuckingDb": -6
+        },
+        "masterizado": {
+          "objetivoRmsDb": -19,
+          "picoMaximoDbfs": -1
+        }
       },
       {
         "id": "cronica",
         "nombre": "Crónica",
         "descripcion": "Ritmo ágil y voz periodística: limpieza profunda, muletillas también en voz seguida, efectos presentes y ambiente discreto.",
-        "limpieza": { "intensidad": "fuerte", "filtro": "afftdn" },
-        "transcripcion": { "modelo": "tiny", "idioma": "es" },
-        "muletillas": { "pausaMinimaMs": 200, "fundidoMs": 20, "modo": "siempre" },
-        "sfx": { "gananciaSfxDb": -12, "desplazamientoMs": 0 },
-        "musica": { "idCatalogo": "calma", "gananciaMusicaDb": -18, "ducking": true, "gananciaDuckingDb": -8 },
-        "masterizado": { "objetivoDbfs": -1.5 }
+        "limpieza": {
+          "intensidad": "fuerte",
+          "filtro": "afftdn"
+        },
+        "transcripcion": {
+          "modelo": "tiny",
+          "idioma": "es"
+        },
+        "muletillas": {
+          "pausaMinimaMs": 200,
+          "fundidoMs": 20,
+          "modo": "siempre"
+        },
+        "sfx": {
+          "gananciaSfxDb": -8,
+          "desplazamientoMs": 0
+        },
+        "musica": {
+          "idCatalogo": "neutro",
+          "variarPorTension": true,
+          "gananciaMusicaDb": -17,
+          "ducking": true,
+          "gananciaDuckingDb": -6
+        },
+        "masterizado": {
+          "objetivoRmsDb": -17,
+          "picoMaximoDbfs": -1
+        }
       },
       {
         "id": "suspenso",
         "nombre": "Suspenso",
-        "descripcion": "Tensión creciente: limpieza ligera (conserva el aliento), ambiente de clímax, efectos que caen un instante después de la palabra.",
-        "limpieza": { "intensidad": "ligera", "filtro": "afftdn" },
-        "transcripcion": { "modelo": "tiny", "idioma": "es" },
-        "muletillas": { "pausaMinimaMs": 250, "fundidoMs": 25, "modo": "solo_pausas" },
-        "sfx": { "gananciaSfxDb": -9, "desplazamientoMs": 100 },
-        "musica": { "idCatalogo": "climax", "gananciaMusicaDb": -16, "ducking": true, "gananciaDuckingDb": -6 },
-        "masterizado": { "objetivoDbfs": -2 }
+        "descripcion": "Tensión creciente: limpieza ligera (conserva el aliento), música de tensión, efectos que caen un instante después de la palabra.",
+        "limpieza": {
+          "intensidad": "ligera",
+          "filtro": "afftdn"
+        },
+        "transcripcion": {
+          "modelo": "tiny",
+          "idioma": "es"
+        },
+        "muletillas": {
+          "pausaMinimaMs": 250,
+          "fundidoMs": 25,
+          "modo": "solo_pausas"
+        },
+        "sfx": {
+          "gananciaSfxDb": -7,
+          "desplazamientoMs": 100
+        },
+        "musica": {
+          "idCatalogo": "tension-1",
+          "variarPorTension": true,
+          "gananciaMusicaDb": -15,
+          "ducking": true,
+          "gananciaDuckingDb": -5
+        },
+        "masterizado": {
+          "objetivoRmsDb": -18,
+          "picoMaximoDbfs": -1
+        }
       }
     ],
     "activosPorDefecto": {
@@ -113,103 +194,633 @@
     ],
     "sfx": [
       {
-        "id": "campana",
-        "nombre": "Campana",
-        "ruta": "/sfx/campana.wav",
+        "id": "arroyo",
+        "nombre": "Arroyo",
+        "ruta": "/sfx/arroyo.mp3",
         "terminos": [
-          "campana",
-          "campanadas",
-          "ding",
-          "doblaron",
-          "esquila",
-          "repique"
+          "arroyo",
+          "arroyos",
+          "riachuelo",
+          "riachuelos",
+          "manantial",
+          "corriente",
+          "agua",
+          "aguas"
         ]
       },
       {
-        "id": "trueno",
-        "nombre": "Trueno",
-        "ruta": "/sfx/trueno.wav",
+        "id": "aullido-de-lobo",
+        "nombre": "Aullido de lobo",
+        "ruta": "/sfx/aullido-de-lobo.mp3",
+        "terminos": [
+          "aullido",
+          "aullidos",
+          "aulló",
+          "aullar",
+          "aullaba",
+          "lobo",
+          "lobos",
+          "loba"
+        ]
+      },
+      {
+        "id": "campana-grave",
+        "nombre": "Campana grave",
+        "ruta": "/sfx/campana-grave.mp3",
+        "terminos": [
+          "campanada",
+          "campanadas",
+          "doblaron",
+          "doblar",
+          "esquila",
+          "repique",
+          "badajo",
+          "campanario"
+        ]
+      },
+      {
+        "id": "campana",
+        "nombre": "Campana",
+        "ruta": "/sfx/campana.mp3",
+        "terminos": [
+          "campana",
+          "campanas",
+          "campanilla",
+          "cascabel",
+          "tintineo",
+          "tintineó"
+        ]
+      },
+      {
+        "id": "choque-de-espadas",
+        "nombre": "Choque de espadas",
+        "ruta": "/sfx/choque-de-espadas.mp3",
+        "terminos": [
+          "espada",
+          "espadas",
+          "espadazo",
+          "espadazos",
+          "esgrima",
+          "acero",
+          "duelo",
+          "duelos"
+        ]
+      },
+      {
+        "id": "cristal-rompiendose",
+        "nombre": "Cristal rompiéndose",
+        "ruta": "/sfx/cristal-rompiendose.mp3",
+        "terminos": [
+          "cristal",
+          "cristales",
+          "vidrio",
+          "vidrios",
+          "espejo",
+          "espejos"
+        ]
+      },
+      {
+        "id": "crujido-seco",
+        "nombre": "Crujido seco",
+        "ruta": "/sfx/crujido-seco.mp3",
+        "terminos": [
+          "crujido",
+          "crujidos",
+          "crujir",
+          "crujió",
+          "chasquido",
+          "chasquidos",
+          "restalló",
+          "restallido"
+        ]
+      },
+      {
+        "id": "cuerno",
+        "nombre": "Cuerno",
+        "ruta": "/sfx/cuerno.mp3",
+        "terminos": [
+          "cuerno",
+          "cuernos",
+          "corneta",
+          "cornetas",
+          "trompa",
+          "bocina",
+          "olifante",
+          "cuerna"
+        ]
+      },
+      {
+        "id": "desenvainar",
+        "nombre": "Desenvainar",
+        "ruta": "/sfx/desenvainar.mp3",
+        "terminos": [
+          "desenvainó",
+          "desenvainar",
+          "desenvaina",
+          "desenfundó",
+          "desenfundar"
+        ]
+      },
+      {
+        "id": "destello-magico",
+        "nombre": "Destello mágico",
+        "ruta": "/sfx/destello-magico.mp3",
+        "terminos": [
+          "destello",
+          "destellos",
+          "destelló",
+          "destella",
+          "destellan",
+          "destellar",
+          "resplandor",
+          "resplandeció",
+          "magia",
+          "mágico",
+          "mágica",
+          "mágicos",
+          "mágicas",
+          "mágicamente",
+          "mago",
+          "maga",
+          "magos",
+          "magas",
+          "hechizo",
+          "hechizos",
+          "hechicero",
+          "hechicera",
+          "encantamiento",
+          "conjuro",
+          "conjuros",
+          "varita"
+        ]
+      },
+      {
+        "id": "doble-whoosh",
+        "nombre": "Doble whoosh",
+        "ruta": "/sfx/doble-whoosh.mp3",
+        "terminos": [
+          "ráfaga",
+          "ráfagas",
+          "zumbido",
+          "silbido",
+          "silbó"
+        ]
+      },
+      {
+        "id": "eco-de-caverna",
+        "nombre": "Eco de caverna",
+        "ruta": "/sfx/eco-de-caverna.mp3",
+        "terminos": [
+          "eco",
+          "ecos",
+          "caverna",
+          "cavernas",
+          "cueva",
+          "cuevas",
+          "gruta",
+          "grutas",
+          "resonó",
+          "resonancia"
+        ]
+      },
+      {
+        "id": "explosion",
+        "nombre": "Explosión",
+        "ruta": "/sfx/explosion.mp3",
+        "terminos": [
+          "explosión",
+          "explosiones",
+          "explotó",
+          "explotar",
+          "estalló",
+          "estallido",
+          "estallar",
+          "detonación",
+          "bomba"
+        ]
+      },
+      {
+        "id": "fuego-crepitante",
+        "nombre": "Fuego crepitante",
+        "ruta": "/sfx/fuego-crepitante.mp3",
+        "terminos": [
+          "fuego",
+          "fuegos",
+          "fogata",
+          "hoguera",
+          "hogueras",
+          "llama",
+          "llamas",
+          "brasas",
+          "crepitante",
+          "crepitar",
+          "incendio"
+        ]
+      },
+      {
+        "id": "galope-de-caballo",
+        "nombre": "Galope de caballo",
+        "ruta": "/sfx/galope-de-caballo.mp3",
+        "terminos": [
+          "galope",
+          "galopar",
+          "galopaba",
+          "galopó",
+          "caballo",
+          "caballos",
+          "yegua",
+          "potro",
+          "corcel",
+          "jinete"
+        ]
+      },
+      {
+        "id": "goteo-de-caverna",
+        "nombre": "Goteo de caverna",
+        "ruta": "/sfx/goteo-de-caverna.mp3",
+        "terminos": [
+          "goteo",
+          "goteaba",
+          "goteó",
+          "gotea",
+          "gota",
+          "gotas",
+          "filtración"
+        ]
+      },
+      {
+        "id": "grillos",
+        "nombre": "Grillos",
+        "ruta": "/sfx/grillos.mp3",
+        "terminos": [
+          "grillo",
+          "grillos"
+        ]
+      },
+      {
+        "id": "grito",
+        "nombre": "Grito",
+        "ruta": "/sfx/grito.mp3",
+        "terminos": [
+          "grito",
+          "gritos",
+          "gritó",
+          "gritar",
+          "gritaba",
+          "chillido",
+          "chilló",
+          "alarido",
+          "alaridos"
+        ]
+      },
+      {
+        "id": "grunido-de-monstruo",
+        "nombre": "Gruñido de monstruo",
+        "ruta": "/sfx/grunido-de-monstruo.mp3",
+        "terminos": [
+          "gruñido",
+          "gruñidos",
+          "gruñó",
+          "gruñir",
+          "monstruo",
+          "monstruos"
+        ]
+      },
+      {
+        "id": "hojas-secas",
+        "nombre": "Hojas secas",
+        "ruta": "/sfx/hojas-secas.mp3",
+        "terminos": [
+          "hojas",
+          "hojarasca",
+          "follaje",
+          "hoja"
+        ]
+      },
+      {
+        "id": "jadeo",
+        "nombre": "Jadeo",
+        "ruta": "/sfx/jadeo.mp3",
+        "terminos": [
+          "jadeo",
+          "jadeos",
+          "jadeó",
+          "jadear",
+          "jadeaba"
+        ]
+      },
+      {
+        "id": "latido-del-corazon",
+        "nombre": "Latido del corazón",
+        "ruta": "/sfx/latido-del-corazon.mp3",
+        "terminos": [
+          "latido",
+          "latidos",
+          "latía",
+          "latió",
+          "palpitaba",
+          "palpitar",
+          "palpitaciones"
+        ]
+      },
+      {
+        "id": "lluvia-constante",
+        "nombre": "Lluvia constante",
+        "ruta": "/sfx/lluvia-constante.mp3",
+        "terminos": [
+          "lluvia",
+          "lluvias",
+          "llovía",
+          "llover",
+          "llovizna",
+          "aguacero",
+          "chubasco"
+        ],
+        "duracionMaximaMs": 30000,
+        "separacionMinimaMs": 30000
+      },
+      {
+        "id": "olas-del-mar",
+        "nombre": "Olas del mar",
+        "ruta": "/sfx/olas-del-mar.mp3",
+        "terminos": [
+          "ola",
+          "olas",
+          "oleaje",
+          "marea",
+          "mareas",
+          "océano",
+          "mar"
+        ]
+      },
+      {
+        "id": "pajaros",
+        "nombre": "Pájaros",
+        "ruta": "/sfx/pajaros.mp3",
+        "terminos": [
+          "pájaro",
+          "pájaros",
+          "pajaro",
+          "pajaros",
+          "ave",
+          "aves",
+          "gorrión",
+          "ruiseñor",
+          "trino",
+          "trinos"
+        ]
+      },
+      {
+        "id": "pasos-sobre-grava",
+        "nombre": "Pasos sobre grava",
+        "ruta": "/sfx/pasos-sobre-grava.mp3",
+        "terminos": [
+          "pasos",
+          "pisadas",
+          "pisada",
+          "pisó",
+          "caminaba",
+          "caminó"
+        ]
+      },
+      {
+        "id": "piedra-moliendo",
+        "nombre": "Piedra moliendo",
+        "ruta": "/sfx/piedra-moliendo.mp3",
+        "terminos": [
+          "piedra",
+          "piedras",
+          "moler",
+          "molía",
+          "molienda",
+          "molino",
+          "afilar",
+          "afilaba"
+        ]
+      },
+      {
+        "id": "portazo",
+        "nombre": "Portazo",
+        "ruta": "/sfx/portazo.mp3",
+        "terminos": [
+          "portazo",
+          "portazos",
+          "azotó",
+          "azotar"
+        ]
+      },
+      {
+        "id": "puerta-rechinando",
+        "nombre": "Puerta rechinando",
+        "ruta": "/sfx/puerta-rechinando.mp3",
+        "terminos": [
+          "puerta",
+          "puertas",
+          "rechinó",
+          "rechinar",
+          "chirrió",
+          "chirrido",
+          "bisagra"
+        ]
+      },
+      {
+        "id": "risa",
+        "nombre": "Risa",
+        "ruta": "/sfx/risa.mp3",
+        "terminos": [
+          "risa",
+          "risas",
+          "rió",
+          "reía",
+          "reír",
+          "carcajada",
+          "carcajadas"
+        ]
+      },
+      {
+        "id": "rugido-de-bestia",
+        "nombre": "Rugido de bestia",
+        "ruta": "/sfx/rugido-de-bestia.mp3",
+        "terminos": [
+          "rugido",
+          "rugidos",
+          "rugió",
+          "rugir",
+          "bestia",
+          "bestias",
+          "fiera",
+          "fieras"
+        ]
+      },
+      {
+        "id": "rugido-de-dragon",
+        "nombre": "Rugido de dragón",
+        "ruta": "/sfx/rugido-de-dragon.mp3",
+        "terminos": [
+          "dragón",
+          "dragon",
+          "dragones",
+          "dragona",
+          "rugido",
+          "rugidos",
+          "rugió",
+          "rugir"
+        ]
+      },
+      {
+        "id": "tambores-de-guerra",
+        "nombre": "Tambores de guerra",
+        "ruta": "/sfx/tambores-de-guerra.mp3",
+        "terminos": [
+          "tambor",
+          "tambores",
+          "redoble",
+          "redobles",
+          "tamborileo"
+        ]
+      },
+      {
+        "id": "trueno-cercano",
+        "nombre": "Trueno cercano",
+        "ruta": "/sfx/trueno-cercano.mp3",
         "terminos": [
           "trueno",
           "truenos",
-          "tormenta",
+          "tronó",
+          "tronaba",
+          "retumbó",
+          "estruendo",
           "relámpago",
           "relampago",
           "rayo",
-          "rayos"
+          "rayos",
+          "tormenta"
         ]
       },
       {
-        "id": "viento",
-        "nombre": "Viento",
-        "ruta": "/sfx/viento.wav",
+        "id": "trueno-lejano",
+        "nombre": "Trueno lejano",
+        "ruta": "/sfx/trueno-lejano.mp3",
+        "terminos": [
+          "trueno",
+          "truenos",
+          "tronó",
+          "tronaba",
+          "retumbó",
+          "retumbaba",
+          "retumbar",
+          "estruendo",
+          "relámpago",
+          "relampago",
+          "rayo",
+          "rayos",
+          "tormenta"
+        ]
+      },
+      {
+        "id": "viento-invernal",
+        "nombre": "Viento invernal",
+        "ruta": "/sfx/viento-invernal.mp3",
         "terminos": [
           "viento",
-          "brisa",
+          "vientos",
           "ventisca",
-          "soplaba"
+          "brisa",
+          "soplaba",
+          "sopló",
+          "soplar",
+          "huracán"
         ]
       },
       {
-        "id": "golpe",
-        "nombre": "Golpe",
-        "ruta": "/sfx/golpe.wav",
+        "id": "whoosh",
+        "nombre": "Whoosh",
+        "ruta": "/sfx/whoosh.mp3",
         "terminos": [
-          "golpe",
-          "portazo",
-          "porrazo",
-          "puñetazo",
-          "punetazo",
-          "impacto"
-        ]
-      },
-      {
-        "id": "agua",
-        "nombre": "Agua",
-        "ruta": "/sfx/agua.wav",
-        "terminos": [
-          "agua",
-          "río",
-          "rio",
-          "lluvia",
-          "ola",
-          "olas",
-          "arroyo",
-          "cascada"
-        ]
-      },
-      {
-        "id": "pajaro",
-        "nombre": "Pájaro",
-        "ruta": "/sfx/pajaro.wav",
-        "terminos": [
-          "pájaro",
-          "pajaro",
-          "pájaros",
-          "pajaros",
-          "ruiseñor",
-          "gorrión",
-          "gorrion",
-          "ave"
+          "whoosh",
+          "swoosh"
         ]
       }
     ],
     "musica": [
       {
-        "id": "calma",
-        "nombre": "Ambiente — calma",
-        "ruta": "/musica/ambiente-calma.wav",
+        "id": "calma-1",
+        "nombre": "Calma 1",
+        "ruta": "/musica/calma-1.mp3",
         "bandaTension": [
           0,
-          45
+          35
         ]
       },
       {
-        "id": "climax",
-        "nombre": "Ambiente — clímax",
-        "ruta": "/musica/ambiente-climax.wav",
+        "id": "calma-2",
+        "nombre": "Calma 2",
+        "ruta": "/musica/calma-2.mp3",
         "bandaTension": [
-          45,
+          0,
+          35
+        ]
+      },
+      {
+        "id": "neutro",
+        "nombre": "Neutro",
+        "ruta": "/musica/neutro.mp3",
+        "bandaTension": [
+          25,
+          55
+        ]
+      },
+      {
+        "id": "misterio-1",
+        "nombre": "Misterio 1",
+        "ruta": "/musica/misterio-1.mp3",
+        "bandaTension": [
+          35,
+          70
+        ]
+      },
+      {
+        "id": "misterio-2",
+        "nombre": "Misterio 2",
+        "ruta": "/musica/misterio-2.mp3",
+        "bandaTension": [
+          35,
+          70
+        ]
+      },
+      {
+        "id": "tension-1",
+        "nombre": "Tensión 1",
+        "ruta": "/musica/tension-1.mp3",
+        "bandaTension": [
+          50,
+          85
+        ]
+      },
+      {
+        "id": "tension-2",
+        "nombre": "Tensión 2",
+        "ruta": "/musica/tension-2.mp3",
+        "bandaTension": [
+          50,
+          85
+        ]
+      },
+      {
+        "id": "batalla",
+        "nombre": "Batalla",
+        "ruta": "/musica/batalla.mp3",
+        "bandaTension": [
+          70,
+          100
+        ]
+      },
+      {
+        "id": "victoria",
+        "nombre": "Victoria",
+        "ruta": "/musica/victoria.mp3",
+        "bandaTension": [
+          60,
           100
         ]
       }

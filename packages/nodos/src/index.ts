@@ -14,6 +14,7 @@ import { crearDefinicionFusion } from './nodos/fusion-audios';
 import { crearDefinicionGanancia } from './nodos/ganancia';
 import { crearDefinicionLimpiezaRuido } from './nodos/limpieza-ruido';
 import { crearDefinicionTranscripcion } from './nodos/transcripcion-whisper';
+import { crearDefinicionTranscripcionArchivo } from './nodos/transcripcion-archivo';
 import { crearDefinicionMuletillas } from './nodos/eliminacion-muletillas';
 import { crearDefinicionTension } from './nodos/analisis-tension';
 import { crearDefinicionSfx } from './nodos/colocacion-sfx';
@@ -56,11 +57,31 @@ export type {
 export { MULETILLAS_DEFECTO } from './nodos/eliminacion-muletillas';
 export { TIPO_DATO_TENSION, calcularCurvaTension, comoTension } from './nucleo/tension';
 export type { PuntoTension, TensionV1 } from './nucleo/tension';
-export { planSfx } from './nucleo/sfx';
+export { normalizarPalabraSfx, planSfx } from './nucleo/sfx';
 export type { ColocacionSfx, EfectoCatalogo, ParametrosSfx, PlanSfx } from './nucleo/sfx';
 export { SFX_DEFECTO, TIPO_DATO_COLOCACIONES } from './nodos/colocacion-sfx';
-export { planMusica, ventanasConVoz } from './nucleo/musica';
-export type { ParametrosMusica, TramoMusica } from './nucleo/musica';
+export {
+  elegirPistaPorTension,
+  gananciaMusicaRelativaDb,
+  planMusica,
+  seleccionarSeccionesMusica,
+  ventanasConVoz,
+} from './nucleo/musica';
+export type {
+  ParametrosMusica,
+  PistaMusicalCandidata,
+  SeccionMusica,
+  TramoMusica,
+} from './nucleo/musica';
+export {
+  LimitadorPico,
+  gananciaParaObjetivo,
+  limitarCanales,
+  masterizarCanales,
+  medirPicoDb,
+  medirRmsDb,
+} from './nucleo/sonoridad';
+export type { OpcionesLimitador, OpcionesMasterizado, ResultadoMasterizado } from './nucleo/sonoridad';
 
 export interface OpcionesNodosIncluidos {
   /** Modelo Whisper por defecto (de la configuración de la app). */
@@ -81,6 +102,7 @@ export function registrarNodosIncluidos(
       modeloDefecto: opciones.modeloTranscripcionDefecto ?? 'small',
     }),
   );
+  registro.registrar(crearDefinicionTranscripcionArchivo());
   registro.registrar(crearDefinicionMuletillas());
   registro.registrar(crearDefinicionTension());
   registro.registrar(crearDefinicionSfx());

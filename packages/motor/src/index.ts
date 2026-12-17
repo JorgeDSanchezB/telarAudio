@@ -36,6 +36,7 @@ export type {
   ParametroBooleano,
   ParametroNumero,
   ParametroOpcion,
+  ParametroTexto,
   ResultadoValidacionParametros,
   ValorParametro,
 } from './contratos/params';

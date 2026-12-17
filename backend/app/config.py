@@ -33,8 +33,20 @@ class Ajustes(BaseSettings):
     recarga_tasa_por_minuto: float = Field(default=30.0, gt=0)
     limite_defecto_pagina: int = Field(default=20, ge=1)
     max_limite_pagina: int = Field(default=100, ge=1)
-    trabajos_simultaneos: int = Field(default=2, ge=1)
-    ttl_trabajos_horas: float = Field(default=2.0, gt=0)
+    # 1 por defecto: dos trabajos pesados a la vez (p. ej. dos transcripciones)
+    # duplican el pico de RAM del proceso; se puede subir por entorno.
+    trabajos_simultaneos: int = Field(default=1, ge=1)
+    # Los trabajos temporales (entrada + salida) se borran solos: al consumir
+    # el resultado el cliente manda DELETE y, si no, caducan por TTL.
+    ttl_trabajos_horas: float = Field(default=0.5, gt=0)
+    # Tope duro de disco para backend/datos/trabajos: antes de crear un trabajo
+    # se evictan los trabajos terminales más antiguos; si aun así no cabe, el
+    # trabajo se rechaza con ALMACENAMIENTO_LLENO en vez de llenar el disco.
+    limite_bytes_datos_mb: int = Field(default=6144, ge=1)
+    # Barrido periódico de carpetas huérfanas (p. ej. de un cierre brusco).
+    huerfanos_antiguedad_s: float = Field(default=60.0, ge=0)
+    # Intervalo del bucle de limpieza (TTL + huérfanos).
+    intervalo_limpieza_s: float = Field(default=60.0, ge=1)
 
     # almacenamiento de trabajo
     dir_datos: Path = Path("datos")
@@ -49,6 +61,9 @@ class Ajustes(BaseSettings):
     # transcripción (faster-whisper)
     dir_modelos_whisper: Path = Path("modelos")
     whisper_compute_type: str = "int8"
+    # El modelo ocupa ~0,5-1 GB de RAM: por defecto se libera al terminar cada
+    # transcripción para no dejarlo residente mientras la app no transcribe.
+    whisper_liberar_tras_uso: bool = True
     transcripcion_bloque_s: float = Field(default=300.0, gt=10.0, le=3_600.0)
     """Mapeo intensidad -> parámetros del filtro afftdn (negociable por entorno)."""
     afftdn_por_intensidad: dict[str, dict[str, float]] = Field(

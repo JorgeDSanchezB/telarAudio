@@ -17,6 +17,7 @@ Decisiones (docs/pending/transcripcion-whisper.md):
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import time
 from pathlib import Path
@@ -129,10 +130,30 @@ class ServicioTranscripcion:
 
     # ------------------------------------------------------------ proceso
 
+    def _liberar_modelo(self) -> None:
+        """Suelta el modelo de RAM (Whisper ocupa ~0,5-1 GB residente).
+
+        Se llama al terminar cada transcripción (salvo que
+        `whisper_liberar_tras_uso` sea falso): recargarlo cuesta unos segundos,
+        pero dejarlo cargado mientras la app no transcribe desperdicia RAM.
+        """
+        if self._instancia is None:
+            return
+        self._instancia = None
+        self._modelo_cargado = None
+        gc.collect()
+
     async def procesar(self, entrada: Path, salida: Path, parametros, reportar, cancelado) -> None:  # noqa: ANN001
         """Transcribe `entrada` y escribe el JSON transcripcion/v1 en `salida`."""
         assert isinstance(parametros, ParametrosTranscripcion)
         modelo = self._cargar_modelo(parametros.modelo)
+        try:
+            await self._transcribir_con_modelo(modelo, entrada, salida, parametros, reportar, cancelado)
+        finally:
+            if self.ajustes.whisper_liberar_tras_uso:
+                self._liberar_modelo()
+
+    async def _transcribir_con_modelo(self, modelo, entrada: Path, salida: Path, parametros, reportar, cancelado) -> None:  # noqa: ANN001
         reportar(0.05, f"Modelo {parametros.modelo} listo; decodificando audio…")
 
         bucle = asyncio.get_running_loop()
@@ -219,6 +240,10 @@ class ServicioTranscripcion:
                 "AUDIO_SIN_VOZ",
                 "validacion",
             )
+
+        # El audio decodificado completo (float32 16 kHz: ~230 MB por hora)
+        # se suelta antes de serializar el JSON.
+        del audio
 
         documento = {
             "tipoDato": "transcripcion/v1",

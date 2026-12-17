@@ -9,7 +9,14 @@ import { detectarMuletillas, planSinMuletillas } from './muletillas';
 import { calcularCurvaTension, comoTension } from './tension';
 import { planSfx } from './sfx';
 import type { EfectoCatalogo } from './sfx';
-import { planMusica, ventanasConVoz } from './musica';
+import {
+  elegirPistaPorTension,
+  gananciaMusicaRelativaDb,
+  planMusica,
+  seleccionarSeccionesMusica,
+  ventanasConVoz,
+} from './musica';
+import type { ParametrosMusica, PistaMusicalCandidata } from './musica';
 import type { TranscripcionV1 } from './transcripcion';
 
 function transcripcion(palabras: Array<[string, number, number]>, duracionMs: number): TranscripcionV1 {
@@ -181,7 +188,11 @@ describe('planSfx', () => {
       ],
       2000,
     );
-    const plan = planSfx(narracion, catalogo, { gananciaSfxDb: -12, desplazamientoMs: 0 });
+    const plan = planSfx(narracion, catalogo, {
+      gananciaSfxDb: -12,
+      desplazamientoMs: 0,
+      separacionMinimaMs: 0,
+    });
     expect(plan.activas).toHaveLength(2);
     expect(plan.activas[0]).toMatchObject({ efecto: catalogo[0], enMs: 700 });
     expect(plan.activas[1]).toMatchObject({ efecto: catalogo[1], enMs: 1800 });
@@ -195,7 +206,11 @@ describe('planSfx', () => {
       ],
       900,
     );
-    const plan = planSfx(narracion, catalogo, { gananciaSfxDb: -12, desplazamientoMs: -1000 });
+    const plan = planSfx(narracion, catalogo, {
+      gananciaSfxDb: -12,
+      desplazamientoMs: -1000,
+      separacionMinimaMs: 0,
+    });
     expect(plan.activas[0]!.enMs).toBe(0);
   });
 
@@ -211,16 +226,158 @@ describe('planSfx', () => {
       1200,
     );
     const conRevision: TranscripcionV1 = { ...narracion, revision: { excluirMuletillas: [], desactivarSfx: [1] } };
-    const plan = planSfx(conRevision, catalogo, { gananciaSfxDb: -12, desplazamientoMs: 0 });
+    const plan = planSfx(conRevision, catalogo, {
+      gananciaSfxDb: -12,
+      desplazamientoMs: 0,
+      separacionMinimaMs: 0,
+    });
     expect(plan.colocaciones).toHaveLength(2); // sigue listando ambas
     expect(plan.activas).toHaveLength(1); // pero solo suena la activa
     expect(plan.activas[0]!.efecto.id).toBe('trueno');
     expect(plan.activas[0]!.indicePalabra).toBe(4);
   });
+
+  it('una sola palabra basta: sin tildes, con plural y en minúsculas', () => {
+    const magia: EfectoCatalogo[] = [
+      {
+        id: 'destello-magico',
+        nombre: 'Destello mágico',
+        ruta: '/sfx/destello-magico.mp3',
+        terminos: ['mágico', 'destello'],
+      },
+    ];
+    const narracion = transcripcion(
+      [
+        ['un', 0, 100],
+        ['magico', 100, 400],
+        ['brillo,', 400, 700],
+        ['y', 700, 800],
+        ['MÁGICOS', 800, 1100],
+      ],
+      1200,
+    );
+    const plan = planSfx(narracion, magia, {
+      gananciaSfxDb: -10,
+      desplazamientoMs: 0,
+      separacionMinimaMs: 0,
+    });
+    expect(plan.activas.map((c) => c.efecto.id)).toEqual(['destello-magico', 'destello-magico']);
+    expect(plan.activas.map((c) => c.enMs)).toEqual([400, 1100]);
+  });
+
+  it('si una palabra coincide con varios efectos suena UNO solo y alterna entre apariciones', () => {
+    const truenos: EfectoCatalogo[] = [
+      { id: 'trueno-cercano', nombre: 'Trueno cercano', ruta: '/sfx/trueno-cercano.mp3', terminos: ['trueno'] },
+      { id: 'trueno-lejano', nombre: 'Trueno lejano', ruta: '/sfx/trueno-lejano.mp3', terminos: ['trueno'] },
+    ];
+    const narracion = transcripcion(
+      [
+        ['un', 0, 100],
+        ['trueno', 100, 500],
+        ['y', 6000, 6100],
+        ['otro', 6100, 6400],
+        ['trueno', 6400, 6800],
+      ],
+      7000,
+    );
+    const plan = planSfx(narracion, truenos, {
+      gananciaSfxDb: -10,
+      desplazamientoMs: 0,
+      separacionMinimaMs: 4000,
+    });
+    // Una sola colocación por palabra (nunca los dos truenos a la vez).
+    expect(plan.activas).toHaveLength(2);
+    expect(plan.activas[0]!.efecto.id).toBe('trueno-cercano');
+    expect(plan.activas[1]!.efecto.id).toBe('trueno-lejano');
+  });
+
+  it('la separación mínima evita dobles disparos del mismo grupo («destello mágico»)', () => {
+    const magia: EfectoCatalogo[] = [
+      { id: 'destello-magico', nombre: 'Destello mágico', ruta: '/sfx/destello-magico.mp3', terminos: ['destello', 'mágico'] },
+    ];
+    const narracion = transcripcion(
+      [
+        ['un', 0, 100],
+        ['destello', 100, 400],
+        ['mágico', 400, 700],
+        ['y', 8000, 8100],
+        ['otro', 8100, 8400],
+        ['destello', 8400, 8800],
+      ],
+      9000,
+    );
+    const plan = planSfx(narracion, magia, {
+      gananciaSfxDb: -10,
+      desplazamientoMs: 0,
+      separacionMinimaMs: 4000,
+    });
+    // «destello» + «mágico» en la misma frase = un solo golpe; 8 s después sí repite.
+    expect(plan.activas.map((c) => c.enMs)).toEqual([400, 8800]);
+  });
+
+  it('un efecto puede alargar su separación mínima (ambientes largos)', () => {
+    const lluvia: EfectoCatalogo[] = [
+      {
+        id: 'lluvia-constante',
+        nombre: 'Lluvia constante',
+        ruta: '/sfx/lluvia-constante.mp3',
+        terminos: ['lluvia'],
+        separacionMinimaMs: 30_000,
+      },
+    ];
+    const narracion = transcripcion(
+      [
+        ['lluvia', 0, 500],
+        ['y', 9000, 9100],
+        ['lluvia', 9100, 9500],
+      ],
+      10_000,
+    );
+    const plan = planSfx(narracion, lluvia, {
+      gananciaSfxDb: -10,
+      desplazamientoMs: 0,
+      separacionMinimaMs: 4000,
+    });
+    expect(plan.activas).toHaveLength(1);
+  });
+
+  it('variantes hermanas no suenan encima (rugido de bestia / dragón en la misma frase)', () => {
+    const rugidos: EfectoCatalogo[] = [
+      { id: 'rugido-de-bestia', nombre: 'Rugido de bestia', ruta: '/sfx/rugido-de-bestia.mp3', terminos: ['rugido', 'bestia'] },
+      { id: 'rugido-de-dragon', nombre: 'Rugido de dragón', ruta: '/sfx/rugido-de-dragon.mp3', terminos: ['rugido', 'dragón'] },
+    ];
+    const narracion = transcripcion(
+      [
+        ['el', 0, 100],
+        ['rugido', 100, 400],
+        ['del', 400, 500],
+        ['dragón', 500, 800],
+      ],
+      1000,
+    );
+    const plan = planSfx(narracion, rugidos, {
+      gananciaSfxDb: -10,
+      desplazamientoMs: 0,
+      separacionMinimaMs: 4000,
+    });
+    expect(plan.activas).toHaveLength(1);
+    expect(plan.activas[0]!.efecto.id).toBe('rugido-de-bestia');
+  });
 });
 
 describe('planMusica / ventanasConVoz', () => {
-  it('divide por bloques de tensión y bucles de pista, con ganancias coherentes', () => {
+  const CALMA: PistaMusicalCandidata = { id: 'calma', duracionMs: 12_000, bandaTension: [0, 35] };
+  const BATALLA: PistaMusicalCandidata = { id: 'batalla', duracionMs: 12_000, bandaTension: [70, 100] };
+  const PARAMS: ParametrosMusica = {
+    gananciaMusicaDb: -18,
+    ducking: false,
+    gananciaDuckingDb: -8,
+    fundidoMs: 250,
+    crucePistasMs: 1500,
+    duracionMinimaSeccionMs: 5000,
+  };
+
+  it('cambia de pista según la banda de tensión y hace loop dentro de la sección', () => {
     const curva = {
       tipoDato: 'tension/v1' as const,
       corregible: true as const,
@@ -230,19 +387,94 @@ describe('planMusica / ventanasConVoz', () => {
         { inicioMs: 10_000, tension: 80 },
       ],
     };
-    const plan = planMusica(curva, 30_000, 12_000, {
-      gananciaMusicaDb: -18,
-      ducking: false,
-      gananciaDuckingDb: -8,
-      fundidoMs: 250,
-    });
+    const plan = planMusica(curva, 30_000, [CALMA, BATALLA], PARAMS);
     expect(plan.duracionTotalMs).toBe(30_000);
-    // Cortes: 0, 10k (bloque), 12k y 24k (loops) → 4 tramos.
-    expect(plan.tramos.map((t) => t.inicioMs)).toEqual([0, 10_000, 12_000, 24_000]);
+    expect(plan.secciones).toEqual([
+      { inicioMs: 0, finMs: 10_000, pistaId: 'calma' },
+      { inicioMs: 10_000, finMs: 30_000, pistaId: 'batalla' },
+    ]);
+    // Sección calma: 0–10k (bloque). Sección batalla: 10k, 22k (loop de 12k) → 3 tramos.
+    expect(plan.tramos.map((t) => t.inicioMs)).toEqual([0, 10_000, 22_000]);
+    expect(plan.tramos.map((t) => t.pistaId)).toEqual(['calma', 'batalla', 'batalla']);
     // El tramo de alta tensión suena más fuerte que el de baja.
     expect(plan.tramos[1]!.gananciaDb).toBeGreaterThan(plan.tramos[0]!.gananciaDb);
-    // El loop reinicia el offset de la pista.
+    // El loop reinicia el offset de la pista dentro de la sección.
     expect(plan.tramos[2]!.offsetMs).toBe(0);
+    // Crossfade de 1500 ms al entrar/salir de cada sección (no fundido corto).
+    expect(plan.tramos[0]!.fundidoEntradaMs).toBe(1000); // fundidoMs*4 = 1000 (inicio)
+    expect(plan.tramos[0]!.fundidoSalidaMs).toBe(1500);
+    expect(plan.tramos[1]!.fundidoEntradaMs).toBe(1500);
+    expect(plan.tramos[1]!.fundidoSalidaMs).toBe(250); // corte interno (loop)
+    expect(plan.tramos[2]!.fundidoSalidaMs).toBe(1000); // fin de la última sección
+  });
+
+  it('respeta la duración mínima de sección (no cambia por un pico aislado)', () => {
+    const curva = {
+      tipoDato: 'tension/v1' as const,
+      corregible: true as const,
+      motor: 'heuristica' as const,
+      puntos: [
+        { inicioMs: 0, tension: 20 },
+        { inicioMs: 4000, tension: 90 },
+        { inicioMs: 6000, tension: 20 },
+        { inicioMs: 20_000, tension: 90 },
+      ],
+    };
+    // El pico de 4k–6k dura 2 s (< 5 s): no cambia de pista.
+    const secciones = seleccionarSeccionesMusica(curva, 30_000, [CALMA, BATALLA], {
+      duracionMinimaSeccionMs: 5000,
+    });
+    expect(secciones).toEqual([
+      { inicioMs: 0, finMs: 20_000, pistaId: 'calma' },
+      { inicioMs: 20_000, finMs: 30_000, pistaId: 'batalla' },
+    ]);
+    // Con la sección actual aún joven (< 5 s) tampoco cambia aunque el nuevo
+    // bloque sea largo.
+    const seccionesJoven = seleccionarSeccionesMusica(curva, 30_000, [CALMA, BATALLA], {
+      duracionMinimaSeccionMs: 25_000,
+    });
+    expect(seccionesJoven).toEqual([{ inicioMs: 0, finMs: 30_000, pistaId: 'calma' }]);
+  });
+
+  it('elegirPistaPorTension elige la banda más cercana y desempata por centro', () => {
+    const pistas: PistaMusicalCandidata[] = [
+      { id: 'a', duracionMs: 1000, bandaTension: [0, 20] },
+      { id: 'b', duracionMs: 1000, bandaTension: [30, 60] },
+      { id: 'c', duracionMs: 1000, bandaTension: [60, 100] },
+    ];
+    expect(elegirPistaPorTension(10, pistas)?.id).toBe('a');
+    expect(elegirPistaPorTension(45, pistas)?.id).toBe('b');
+    expect(elegirPistaPorTension(95, pistas)?.id).toBe('c');
+    // 25 está fuera de a (dist 5) y de b (dist 5): desempata el centro (a=10, b=45) → a.
+    expect(elegirPistaPorTension(25, pistas)?.id).toBe('a');
+    expect(elegirPistaPorTension(50, [])).toBeNull();
+  });
+
+  it('gananciaMusicaRelativaDb alinea la pista con la voz y tolera silencio', () => {
+    // Voz a −21 dB, pista a −14 dB: para que suene 18 dB por debajo (−39 dB)
+    // hay que aplicar −25 dB a la pista.
+    expect(gananciaMusicaRelativaDb(-21, -14, -18)).toBeCloseTo(-25, 5);
+    // Pista ya más baja que la voz: se sube lo justo.
+    expect(gananciaMusicaRelativaDb(-21, -30, -18)).toBeCloseTo(-9, 5);
+    // Sin medida (silencio): se queda la ganancia base.
+    expect(gananciaMusicaRelativaDb(-Infinity, -14, -18)).toBe(-18);
+    expect(gananciaMusicaRelativaDb(-21, -Infinity, -18)).toBe(-18);
+  });
+
+  it('aplica el ajusteDb de cada pista al nivel planificado', () => {
+    const curva = {
+      tipoDato: 'tension/v1' as const,
+      corregible: true as const,
+      motor: 'heuristica' as const,
+      puntos: [{ inicioMs: 0, tension: 0 }],
+    };
+    const plan = planMusica(
+      curva,
+      10_000,
+      [{ ...CALMA, ajusteDb: -5 }],
+      PARAMS,
+    );
+    expect(plan.tramos[0]!.gananciaDb).toBeCloseTo(-18 + -5, 5);
   });
 
   it('el ducking baja la ganancia en las ventanas con voz', () => {
@@ -256,12 +488,13 @@ describe('planMusica / ventanasConVoz', () => {
       { desdeMs: 0, hastaMs: 4_000 },
       { desdeMs: 6_000, hastaMs: 10_000 },
     ];
-    const plan = planMusica(curva, 10_000, 30_000, {
-      gananciaMusicaDb: -18,
-      ducking: true,
-      gananciaDuckingDb: -8,
-      fundidoMs: 250,
-    }, ventanas);
+    const plan = planMusica(
+      curva,
+      10_000,
+      [{ id: 'larga', duracionMs: 30_000, bandaTension: [0, 100] }],
+      { ...PARAMS, ducking: true },
+      ventanas,
+    );
     const conVoz = plan.tramos.find((t) => t.inicioMs === 0);
     // El hueco sin voz es el tramo que empieza justo tras la primera ventana
     // (4250 = 4000 + fundido 250); el que empieza en 5750 vuelve a tener voz.

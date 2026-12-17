@@ -1,16 +1,40 @@
 /**
- * Nodo "Música de fondo" — migra la Fase 3–4 de bardoStudio: la pista (de la
- * biblioteca) se repite cubriendo la voz, su volumen sigue los bloques de la
- * curva de tensión y baja donde hay voz (ducking por energía). La curva se
- * corrige en el inspector y este nodo se recalcula solo.
+ * Nodo "Música de fondo" — migra la Fase 3–4 de bardoStudio: las pistas (de
+ * la biblioteca o el catálogo de la app) cubren la voz; la pista CAMBIA
+ * según la banda de tensión de cada momento (calma, misterio, batalla…), su
+ * volumen sigue la curva de tensión (relativo a la voz) y baja donde hay voz
+ * (ducking por energía). La curva se corrige en el inspector y este nodo se
+ * recalcula solo.
  */
 
 import { ErrorConfiguracion, ErrorValidacion } from '@telar/motor';
 import type { DefinicionNodo } from '@telar/motor';
 import { TIPO_DATO_TENSION } from '../nucleo/tension';
-import { planMusica, ventanasConVoz, validarCurva } from '../nucleo/musica';
+import {
+  gananciaMusicaRelativaDb,
+  planMusica,
+  ventanasConVoz,
+  validarCurva,
+} from '../nucleo/musica';
+import type { PistaMusicalCandidata } from '../nucleo/musica';
+import { medirRmsDb } from '../nucleo/sonoridad';
 import { renderizarAActivo } from './util-render';
 import { resolverDato } from './usoDatos';
+
+/** Entrada de `catalogos.musica` tal como la valida la app (zod). */
+interface EntradaCatalogoMusica {
+  id: string;
+  nombre: string;
+  ruta: string;
+  bandaTension: [number, number];
+}
+
+interface PistaCargada {
+  buffer: AudioBuffer;
+  duracionMs: number;
+  bandaTension: [number, number];
+  nombre: string;
+}
 
 /** RMS por ventana para el ducking: energía de la voz sin Web Audio en el núcleo. */
 function rmsPorVentanas(buffer: AudioBuffer, ventanaMs: number): Float32Array {
@@ -30,15 +54,23 @@ function rmsPorVentanas(buffer: AudioBuffer, ventanaMs: number): Float32Array {
   return salida;
 }
 
+function canalesDeBuffer(buffer: AudioBuffer): Float32Array[] {
+  const canales: Float32Array[] = [];
+  for (let c = 0; c < buffer.numberOfChannels; c += 1) {
+    canales.push(buffer.getChannelData(c));
+  }
+  return canales;
+}
+
 export function crearDefinicionMusica(): DefinicionNodo {
   return {
     tipo: 'asignacion-musica',
     version: '1.0.0',
     etiqueta: 'Música de fondo',
     descripcion:
-      'Añade una pista musical que se repite bajo la narración siguiendo la curva de tensión (más tensión, más ' +
-      'presencia) y baja automáticamente cuando hay voz (ducking). La pista sale de la biblioteca: importa tu propia ' +
-      'música o usa las pistas de ejemplo que la app trae (catalogos.musica en la configuración).',
+      'Añade música bajo la narración: la pista cambia según la tensión del relato (bandas de catalogos.musica) o ' +
+      'se usa una pista fija de la biblioteca. La música suena siempre POR DEBAJO de la voz (ganancia relativa a la ' +
+      'sonoridad de la voz), sigue la curva de tensión y baja automáticamente cuando hay voz (ducking).',
     categoria: 'enriquecimiento',
     runtime: 'cliente',
     entradas: [
@@ -60,18 +92,31 @@ export function crearDefinicionMusica(): DefinicionNodo {
         etiqueta: 'Pista musical',
         formato: 'audio',
         defecto: '',
-        descripcion: 'Un archivo de música de la biblioteca (impórtala arriba o usa las pistas de ejemplo).',
+        descripcion:
+          'Un archivo de música de la biblioteca (impórtala arriba o usa las pistas de ejemplo). Se usa si ' +
+          '«variarPorTension» está apagado.',
+      },
+      {
+        tipo: 'booleano',
+        clave: 'variarPorTension',
+        etiqueta: 'Cambiar de pista según la tensión',
+        defecto: false,
+        descripcion:
+          'Si está activo, elige pista en cada sección según las bandas de tensión de catalogos.musica (calma, ' +
+          'misterio, tensión, batalla…) en lugar de repetir una sola pista.',
       },
       {
         tipo: 'numero',
         clave: 'gananciaMusicaDb',
-        etiqueta: 'Volumen música',
+        etiqueta: 'Volumen música (relativo a la voz)',
         defecto: -18,
         min: -40,
         max: 0,
         paso: 1,
         unidad: 'dB',
-        descripcion: 'Volumen base de la música; la tensión añade hasta +6 dB en los picos.',
+        descripcion:
+          'Cuántos dB por debajo de la sonoridad de la voz suena la música (p. ej. −18 = música 18 dB más baja). ' +
+          'La tensión añade hasta +6 dB en los picos.',
       },
       {
         tipo: 'booleano',
@@ -96,7 +141,7 @@ export function crearDefinicionMusica(): DefinicionNodo {
       {
         codigo: 'SIN_PISTA',
         categoria: 'validacion',
-        descripcion: 'No se eligió pista musical.',
+        descripcion: 'No se eligió pista musical (ni hay catálogo con variación por tensión).',
         reintentable: false,
       },
       {
@@ -109,6 +154,18 @@ export function crearDefinicionMusica(): DefinicionNodo {
         codigo: 'MUSICA_SIN_VOZ',
         categoria: 'configuracion',
         descripcion: 'No hay audio de voz conectado.',
+        reintentable: false,
+      },
+      {
+        codigo: 'MUSICA_CONFIG_INCOMPLETA',
+        categoria: 'configuracion',
+        descripcion: 'Falta audio.musica (crucePistasMs, duracionMinimaSeccionMs) en la configuración.',
+        reintentable: false,
+      },
+      {
+        codigo: 'MUSICA_ARCHIVO_INACCESIBLE',
+        categoria: 'configuracion',
+        descripcion: 'El archivo de una pista del catálogo no se pudo cargar.',
         reintentable: false,
       },
       {
@@ -129,22 +186,22 @@ export function crearDefinicionMusica(): DefinicionNodo {
             reintentable: false,
           });
         }
-        const idPista = entrada.parametros.pista;
-        if (typeof idPista !== 'string' || idPista === '') {
-          throw new ErrorValidacion({
-            codigo: 'SIN_PISTA',
-            mensaje: 'El parámetro pista musical está vacío.',
-            mensajeUsuario:
-              'Elige una pista musical en el parámetro "Pista musical" (impórtala a la biblioteca o usa las de ejemplo).',
-            reintentable: false,
-          });
-        }
-        const metaPista = contexto.servicios.activos.obtenerMeta(idPista);
-        if (!metaPista) {
+
+        const configuracion = contexto.servicios.configuracion;
+        const crucePistasMs = configuracion?.leer<number>('audio.musica.crucePistasMs');
+        const duracionMinimaSeccionMs = configuracion?.leer<number>('audio.musica.duracionMinimaSeccionMs');
+        if (
+          typeof crucePistasMs !== 'number' ||
+          !Number.isFinite(crucePistasMs) ||
+          typeof duracionMinimaSeccionMs !== 'number' ||
+          !Number.isFinite(duracionMinimaSeccionMs)
+        ) {
           throw new ErrorConfiguracion({
-            codigo: 'SIN_PISTA',
-            mensaje: `La pista ${idPista} ya no está en la biblioteca.`,
-            mensajeUsuario: 'La pista elegida ya no está en la biblioteca. Vuelve a elegirla en el parámetro "Pista musical".',
+            codigo: 'MUSICA_CONFIG_INCOMPLETA',
+            mensaje: 'Falta audio.musica (crucePistasMs, duracionMinimaSeccionMs) en la configuración.',
+            mensajeUsuario:
+              'La configuración de música está incompleta (audio.musica). ' +
+              'Revisa packages/app/src/config/config.default.json.',
             reintentable: false,
           });
         }
@@ -165,28 +222,136 @@ export function crearDefinicionMusica(): DefinicionNodo {
           });
         }
 
-        contexto.reportarProgreso(0.1, 'Decodificando voz y música…');
-        const [bufferVoz, bufferPista] = await Promise.all([
-          contexto.servicios.audio.decodificar(valorVoz.idActivo, contexto.senal),
-          contexto.servicios.audio.decodificar(idPista, contexto.senal),
-        ]);
+        // 1) Pistas: catálogo con variación por tensión o una pista fija.
+        const variarPorTension = entrada.parametros.variarPorTension === true;
+        const pistasCargadas = new Map<string, PistaCargada>();
+        if (variarPorTension) {
+          const catalogo = configuracion?.leer<EntradaCatalogoMusica[]>('catalogos.musica');
+          if (Array.isArray(catalogo) && catalogo.length > 0) {
+            for (let i = 0; i < catalogo.length; i += 1) {
+              const entradaMusica = catalogo[i]!;
+              contexto.reportarProgreso(
+                0.1 + 0.3 * (i / catalogo.length),
+                `Cargando la música «${entradaMusica.nombre}»…`,
+              );
+              try {
+                const respuesta = await fetch(entradaMusica.ruta, { signal: contexto.senal });
+                if (!respuesta.ok) {
+                  throw new Error(`HTTP ${respuesta.status}`);
+                }
+                const bytes = new Uint8Array(await respuesta.arrayBuffer());
+                const extension = /\.[a-z0-9]+$/i.exec(entradaMusica.ruta)?.[0]?.toLowerCase() ?? '.mp3';
+                const mime = extension === '.wav' ? 'audio/wav' : 'audio/mpeg';
+                const meta = await contexto.servicios.activos.poner(
+                  new Blob([bytes as unknown as BlobPart], { type: mime }),
+                  {
+                    nombre: `Música — ${entradaMusica.nombre}${extension}`,
+                    mime,
+                    duracionMs: null,
+                    tasaMuestreo: null,
+                    canales: null,
+                    bytes: bytes.byteLength,
+                    origen: 'nodo',
+                  },
+                );
+                const buffer = await contexto.servicios.audio.decodificar(meta.id, contexto.senal);
+                pistasCargadas.set(entradaMusica.id, {
+                  buffer,
+                  duracionMs: Math.max(1, Math.round(buffer.duration * 1000)),
+                  bandaTension: entradaMusica.bandaTension,
+                  nombre: entradaMusica.nombre,
+                });
+              } catch (causa) {
+                if (causa instanceof ErrorConfiguracion) throw causa;
+                throw new ErrorConfiguracion(
+                  {
+                    codigo: 'MUSICA_ARCHIVO_INACCESIBLE',
+                    mensaje: `No se pudo cargar la música "${entradaMusica.nombre}" desde ${entradaMusica.ruta}.`,
+                    mensajeUsuario:
+                      `El archivo de la música «${entradaMusica.nombre}» no está accesible (${entradaMusica.ruta}). ` +
+                      'Comprueba que exista en packages/app/public/musica/ o ajusta la configuración.',
+                    reintentable: false,
+                  },
+                  causa instanceof Error ? causa : undefined,
+                );
+              }
+            }
+          }
+        }
+
+        if (pistasCargadas.size === 0) {
+          // Pista fija de la biblioteca (modo clásico).
+          const idPista = entrada.parametros.pista;
+          if (typeof idPista !== 'string' || idPista === '') {
+            throw new ErrorValidacion({
+              codigo: 'SIN_PISTA',
+              mensaje: 'El parámetro pista musical está vacío y no hay catálogo con variación por tensión.',
+              mensajeUsuario:
+                'Elige una pista musical en el parámetro "Pista musical" (impórtala a la biblioteca o usa las de ejemplo).',
+              reintentable: false,
+            });
+          }
+          const metaPista = contexto.servicios.activos.obtenerMeta(idPista);
+          if (!metaPista) {
+            throw new ErrorConfiguracion({
+              codigo: 'SIN_PISTA',
+              mensaje: `La pista ${idPista} ya no está en la biblioteca.`,
+              mensajeUsuario: 'La pista elegida ya no está en la biblioteca. Vuelve a elegirla en el parámetro "Pista musical".',
+              reintentable: false,
+            });
+          }
+          contexto.reportarProgreso(0.2, 'Decodificando la música…');
+          const bufferPista = await contexto.servicios.audio.decodificar(idPista, contexto.senal);
+          pistasCargadas.set(idPista, {
+            buffer: bufferPista,
+            duracionMs: Math.max(1, Math.round(bufferPista.duration * 1000)),
+            bandaTension: [0, 100],
+            nombre: metaPista.nombre,
+          });
+        }
+
+        contexto.reportarProgreso(0.45, 'Decodificando la voz…');
+        const bufferVoz = await contexto.servicios.audio.decodificar(valorVoz.idActivo, contexto.senal);
         const duracionVozMs = Math.round(bufferVoz.duration * 1000);
-        const duracionPistaMs = Math.max(1, Math.round(bufferPista.duration * 1000));
 
         // Ventanas con voz para el ducking (energía RMS de la propia voz).
         const ventanaMs = 100;
         const ventanas = ventanasConVoz(rmsPorVentanas(bufferVoz, ventanaMs), ventanaMs);
 
-        contexto.reportarProgreso(0.35, 'Planificando la música según la tensión…');
-        const plan = planMusica(curva, duracionVozMs, duracionPistaMs, {
-          gananciaMusicaDb: entrada.parametros.gananciaMusicaDb as number,
-          ducking: entrada.parametros.ducking === true,
-          gananciaDuckingDb: entrada.parametros.gananciaDuckingDb as number,
-          fundidoMs: 250,
-        }, ventanas);
+        // 2) Nivel relativo: cada pista se alinea con la sonoridad de la voz.
+        const rmsVozDb = medirRmsDb(canalesDeBuffer(bufferVoz), bufferVoz.sampleRate);
+        const candidatas: PistaMusicalCandidata[] = [];
+        for (const [id, pista] of pistasCargadas) {
+          const rmsPistaDb = medirRmsDb(canalesDeBuffer(pista.buffer), pista.buffer.sampleRate);
+          candidatas.push({
+            id,
+            duracionMs: pista.duracionMs,
+            bandaTension: pista.bandaTension,
+            ajusteDb: gananciaMusicaRelativaDb(rmsVozDb, rmsPistaDb, 0),
+          });
+        }
+
+        contexto.reportarProgreso(0.6, 'Planificando la música según la tensión…');
+        const plan = planMusica(
+          curva,
+          duracionVozMs,
+          candidatas,
+          {
+            gananciaMusicaDb: entrada.parametros.gananciaMusicaDb as number,
+            ducking: entrada.parametros.ducking === true,
+            gananciaDuckingDb: entrada.parametros.gananciaDuckingDb as number,
+            fundidoMs: 250,
+            crucePistasMs,
+            duracionMinimaSeccionMs,
+          },
+          ventanas,
+        );
+        const nombresUsados = [...new Set(plan.tramos.map((tramo) => tramo.pistaId))]
+          .map((id) => pistasCargadas.get(id)?.nombre ?? id)
+          .join(', ');
         contexto.registrar(
-          `Música: ${plan.tramos.length} tramo(s) sobre ${duracionVozMs} ms` +
-            ` (pista «${metaPista.nombre}» de ${duracionPistaMs} ms, ${ventanas.length} ventana(s) con voz).`,
+          `Música: ${plan.tramos.length} tramo(s) en ${plan.secciones.length} sección(es) sobre ${duracionVozMs} ms` +
+            ` (pistas: ${nombresUsados}; ${ventanas.length} ventana(s) con voz).`,
         );
 
         const elementos: Parameters<typeof renderizarAActivo>[0]['elementos'] = [
@@ -200,7 +365,7 @@ export function crearDefinicionMusica(): DefinicionNodo {
             fundidoSalidaMs: 0,
           },
           ...plan.tramos.map((tramo) => ({
-            buffer: bufferPista,
+            buffer: pistasCargadas.get(tramo.pistaId)!.buffer,
             inicioMs: tramo.inicioMs,
             duracionMs: tramo.duracionMs,
             offsetMs: tramo.offsetMs,
@@ -214,7 +379,7 @@ export function crearDefinicionMusica(): DefinicionNodo {
           { elementos, duracionTotalMs: plan.duracionTotalMs },
           'Narración con música.wav',
           contexto,
-          0.5,
+          0.7,
           1,
         );
         return { salidas: { mezcla: { tipo: 'audio', idActivo: resultado.idActivo } } };

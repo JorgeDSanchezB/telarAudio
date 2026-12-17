@@ -114,6 +114,24 @@ export class ExportadorMp3 {
     } finally {
       await ffmpeg.deleteFile('entrada.wav').catch(() => undefined);
       await ffmpeg.deleteFile('salida.mp3').catch(() => undefined);
+      // Terminar el worker de ffmpeg.wasm libera su heap WASM (puede ser de
+      // cientos de MB tras procesar audios grandes). La próxima conversión lo
+      // recarga (el núcleo ya está en caché HTTP, ~1 s).
+      await this.liberarInstancia();
+    }
+  }
+
+  /** Termina la instancia de ffmpeg.wasm y olvida la referencia (libera RAM). */
+  private async liberarInstancia(): Promise<void> {
+    const instancia = this.instancia;
+    this.instancia = null;
+    this.cargando = null;
+    if (instancia) {
+      try {
+        await instancia.terminate();
+      } catch {
+        // Ya terminada o worker caído: no hay nada que liberar.
+      }
     }
   }
 

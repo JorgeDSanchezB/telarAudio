@@ -10,9 +10,17 @@
 import type { MetadatosActivo, ServicioRegistroActivos } from '@telar/motor';
 import type { ServicioHash } from '@telar/motor';
 
+export interface ReferenciaRemota {
+  base: string;
+  capacidad: string;
+  idTrabajo: string;
+}
+
 interface EntradaActivo {
   meta: MetadatosActivo;
   blob: Blob;
+  /** Presente en audios largos: el artefacto real vive en el backend. */
+  remoto?: ReferenciaRemota;
 }
 
 export class RegistroActivosMemoria implements ServicioRegistroActivos {
@@ -38,6 +46,40 @@ export class RegistroActivosMemoria implements ServicioRegistroActivos {
     const completa: MetadatosActivo = { ...meta, id, creadoEn: Date.now() };
     this.entradas.set(id, { meta: completa, blob: datos });
     return completa;
+  }
+
+  /**
+   * Registra un audio largo: los bytes originales quedan en la biblioteca y el
+   * artefacto transcodificado vive en el backend (se lee por rangos).
+   */
+  async ponerRemoto(
+    datos: Blob,
+    meta: Omit<MetadatosActivo, 'id' | 'creadoEn'>,
+    remoto: ReferenciaRemota,
+  ): Promise<MetadatosActivo> {
+    const id = `remoto-${remoto.idTrabajo}`;
+    const existente = this.entradas.get(id);
+    if (existente) {
+      return existente.meta;
+    }
+    const completa: MetadatosActivo = { ...meta, id, creadoEn: Date.now() };
+    this.entradas.set(id, { meta: completa, blob: datos, remoto });
+    return completa;
+  }
+
+  /**
+   * Registra un resultado ya compuesto (p. ej. episodio tejido por trozos)
+   * sin recalcular sha256 sobre cientos de MB. El id es local a la sesión.
+   */
+  ponerSinHash(blob: Blob, meta: Omit<MetadatosActivo, 'id' | 'creadoEn'>, prefijo = 'troceado'): MetadatosActivo {
+    const id = `${prefijo}-${crypto.randomUUID()}`;
+    const completa: MetadatosActivo = { ...meta, id, creadoEn: Date.now() };
+    this.entradas.set(id, { meta: completa, blob });
+    return completa;
+  }
+
+  obtenerRemoto(id: string): ReferenciaRemota | undefined {
+    return this.entradas.get(id)?.remoto;
   }
 
   async obtenerBytes(id: string): Promise<Blob> {

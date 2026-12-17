@@ -64,6 +64,12 @@ function textoDeError(error: unknown): string {
 
 export class ClienteBackendLocal implements ClienteBackend {
   private verificacionCacheada: { respuesta: RespuestaCapacidad; caducaEn: number } | null = null;
+  /**
+   * Trabajos vivos creados por esta sesión (capacidad + id). Sus archivos
+   * temporales se borran al consumir el resultado, al cancelar y, si la
+   * pestaña se cierra antes, en `pagehide` (con `keepalive`).
+   */
+  private readonly trabajosVivos = new Map<string, { capacidad: string; idTrabajo: string }>();
 
   constructor(
     private readonly config: ConfigClienteBackend,
@@ -72,7 +78,22 @@ export class ClienteBackendLocal implements ClienteBackend {
       decodificador: DecodificadorAudio;
       registrar: (mensaje: string) => void;
     },
-  ) {}
+  ) {
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', () => this.liberarTrabajosVivos());
+    }
+  }
+
+  /** Envía DELETE (keepalive) de todos los trabajos aún abiertos de la sesión. */
+  private liberarTrabajosVivos(): void {
+    for (const trabajo of this.trabajosVivos.values()) {
+      void fetch(`${this.config.url}/api/v1/${trabajo.capacidad}/trabajos/${trabajo.idTrabajo}`, {
+        method: 'DELETE',
+        keepalive: true,
+      }).catch(() => undefined);
+    }
+    this.trabajosVivos.clear();
+  }
 
   async verificar(): Promise<RespuestaCapacidad> {
     const ahora = Date.now();
@@ -126,30 +147,36 @@ export class ClienteBackendLocal implements ClienteBackend {
     const blob = await this.dependencias.activos.obtenerBytes(idActivoEntrada);
     const idTrabajo = await this.subirTrabajo(base, capacidad, blob, parametrosNodo, senal);
 
-    // 2) Sondear el estado hasta terminar, informando del progreso.
-    onProgreso?.(0.08, 'En cola en el backend local…');
-    await this.sondearHastaTerminar(base, capacidad, idTrabajo, onProgreso, senal);
+    try {
+      // 2) Sondear el estado hasta terminar, informando del progreso.
+      onProgreso?.(0.08, 'En cola en el backend local…');
+      await this.sondearHastaTerminar(base, capacidad, idTrabajo, onProgreso, senal);
 
-    // 3) Descargar el resultado y registrarlo en la biblioteca.
-    onProgreso?.(0.95, 'Descargando el audio limpio…');
-    const bytes = await this.descargarResultado(base, capacidad, idTrabajo, senal);
-    // decodeAudioData desprende el buffer: copia antes de decodificar.
-    const copia = bytes.slice(0);
-    const buffer = await this.dependencias.decodificador.decodificarBytes(
-      copia.buffer.slice(copia.byteOffset, copia.byteOffset + copia.byteLength) as ArrayBuffer,
-    );
-    onProgreso?.(0.99, 'Guardando el resultado en la biblioteca…');
-    const meta = await this.dependencias.activos.poner(new Blob([bytes as unknown as BlobPart], { type: 'audio/wav' }), {
-      nombre: `${capacidad}-${idTrabajo.slice(0, 8)}.wav`,
-      mime: 'audio/wav',
-      duracionMs: Math.round(buffer.duration * 1000),
-      tasaMuestreo: buffer.sampleRate,
-      canales: buffer.numberOfChannels,
-      bytes: bytes.byteLength,
-      origen: 'nodo',
-    });
-    this.dependencias.decodificador.registrarEnCache(meta.id, buffer);
-    return { idActivoSalida: meta.id };
+      // 3) Descargar el resultado y registrarlo en la biblioteca.
+      onProgreso?.(0.95, 'Descargando el audio limpio…');
+      const bytes = await this.descargarResultado(base, capacidad, idTrabajo, senal);
+      // decodeAudioData desprende el buffer: copia antes de decodificar.
+      const copia = bytes.slice(0);
+      const buffer = await this.dependencias.decodificador.decodificarBytes(
+        copia.buffer.slice(copia.byteOffset, copia.byteOffset + copia.byteLength) as ArrayBuffer,
+      );
+      onProgreso?.(0.99, 'Guardando el resultado en la biblioteca…');
+      const meta = await this.dependencias.activos.poner(new Blob([bytes as unknown as BlobPart], { type: 'audio/wav' }), {
+        nombre: `${capacidad}-${idTrabajo.slice(0, 8)}.wav`,
+        mime: 'audio/wav',
+        duracionMs: Math.round(buffer.duration * 1000),
+        tasaMuestreo: buffer.sampleRate,
+        canales: buffer.numberOfChannels,
+        bytes: bytes.byteLength,
+        origen: 'nodo',
+      });
+      this.dependencias.decodificador.registrarEnCache(meta.id, buffer);
+      return { idActivoSalida: meta.id };
+    } finally {
+      // El resultado ya está en la biblioteca: los temporales del backend
+      // (entrada + salida, cientos de MB por trabajo) se borran ya.
+      await this.eliminarTrabajo(capacidad, idTrabajo);
+    }
   }
 
   /**
@@ -170,23 +197,27 @@ export class ClienteBackendLocal implements ClienteBackend {
     const blob = await this.dependencias.activos.obtenerBytes(idActivoEntrada);
     const idTrabajo = await this.subirTrabajo(base, capacidad, blob, parametrosNodo, senal);
 
-    onProgreso?.(0.08, 'En cola en el backend local…');
-    await this.sondearHastaTerminar(base, capacidad, idTrabajo, onProgreso, senal);
-
-    onProgreso?.(0.95, 'Descargando el resultado…');
-    const bytes = await this.descargarResultado(base, capacidad, idTrabajo, senal);
     try {
-      return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
-    } catch (causa) {
-      throw new ErrorTemporal(
-        {
-          codigo: 'BACKEND_RESPUESTA_INVALIDA',
-          mensaje: 'El resultado JSON del backend no se pudo parsear.',
-          mensajeUsuario: 'El backend devolvió un resultado ilegible. Reintenta el nodo.',
-          reintentable: true,
-        },
-        causa,
-      );
+      onProgreso?.(0.08, 'En cola en el backend local…');
+      await this.sondearHastaTerminar(base, capacidad, idTrabajo, onProgreso, senal);
+
+      onProgreso?.(0.95, 'Descargando el resultado…');
+      const bytes = await this.descargarResultado(base, capacidad, idTrabajo, senal);
+      try {
+        return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+      } catch (causa) {
+        throw new ErrorTemporal(
+          {
+            codigo: 'BACKEND_RESPUESTA_INVALIDA',
+            mensaje: 'El resultado JSON del backend no se pudo parsear.',
+            mensajeUsuario: 'El backend devolvió un resultado ilegible. Reintenta el nodo.',
+            reintentable: true,
+          },
+          causa,
+        );
+      }
+    } finally {
+      await this.eliminarTrabajo(capacidad, idTrabajo);
     }
   }
 
@@ -212,10 +243,80 @@ export class ClienteBackendLocal implements ClienteBackend {
       {},
       senal,
     );
-    onProgreso?.(0.1, 'En cola en el backend local…');
+    try {
+      onProgreso?.(0.1, 'En cola en el backend local…');
+      await this.sondearHastaTerminar(base, capacidad, idTrabajo, onProgreso, senal);
+      onProgreso?.(0.95, 'Descargando el WAV transcodificado…');
+      return await this.descargarResultado(base, capacidad, idTrabajo, senal);
+    } finally {
+      await this.eliminarTrabajo(capacidad, idTrabajo);
+    }
+  }
+
+  /**
+   * Crea un trabajo pesado y espera a que termine SIN descargar el resultado.
+   * Para audios largos: el artefacto se queda en el backend y el cliente lo
+   * lee por rangos (ver `leerResultadoRango`).
+   */
+  async crearTrabajoRemoto(parametros: {
+    capacidad: string;
+    datos: Blob;
+    parametrosNodo: Record<string, unknown>;
+    onProgreso?: (fraccion: number, mensaje: string) => void;
+    senal?: AbortSignal;
+  }): Promise<string> {
+    const { capacidad, datos, parametrosNodo, onProgreso, senal } = parametros;
+    const base = this.config.url;
+    onProgreso?.(0.05, 'Enviando el audio al backend local…');
+    const idTrabajo = await this.subirTrabajo(base, capacidad, datos, parametrosNodo, senal);
+    onProgreso?.(0.1, 'Procesando en el backend local…');
     await this.sondearHastaTerminar(base, capacidad, idTrabajo, onProgreso, senal);
-    onProgreso?.(0.95, 'Descargando el WAV transcodificado…');
-    return this.descargarResultado(base, capacidad, idTrabajo, senal);
+    return idTrabajo;
+  }
+
+  /** Lee un tramo de bytes del resultado de un trabajo (HTTP Range). */
+  async leerResultadoRango(
+    capacidad: string,
+    idTrabajo: string,
+    desde: number,
+    hasta: number,
+    senal?: AbortSignal,
+  ): Promise<{ bytes: Uint8Array; total: number }> {
+    const base = this.config.url;
+    const respuesta = await fetch(
+      `${base}/api/v1/${capacidad}/trabajos/${idTrabajo}/resultado`,
+      {
+        headers: { range: `bytes=${desde}-${hasta}` },
+        signal: senal,
+      },
+    );
+    if (respuesta.status !== 206) {
+      throw new ErrorTemporal({
+        codigo: 'RANGO_NO_SOPORTADO',
+        mensaje: `El backend respondió ${respuesta.status} a una petición de rango.`,
+        mensajeUsuario:
+          'El backend no devolvió el tramo pedido del audio largo. Actualiza el backend local e inténtalo de nuevo.',
+        reintentable: false,
+      });
+    }
+    const rango = respuesta.headers.get('content-range') ?? '';
+    const total = Number(/\/(\d+)$/.exec(rango)?.[1] ?? NaN);
+    return { bytes: new Uint8Array(await respuesta.arrayBuffer()), total };
+  }
+
+  /** Descarga el resultado completo de un trabajo (p. ej. el JSON de transcripción). */
+  async leerResultadoCompleto(capacidad: string, idTrabajo: string, senal?: AbortSignal): Promise<Uint8Array> {
+    return this.descargarResultado(this.config.url, capacidad, idTrabajo, senal);
+  }
+
+  /** Pide al backend que olvide un trabajo (libera sus archivos temporales). */
+  async eliminarTrabajo(capacidad: string, idTrabajo: string): Promise<void> {
+    this.trabajosVivos.delete(`${capacidad}/${idTrabajo}`);
+    try {
+      await fetch(`${this.config.url}/api/v1/${capacidad}/trabajos/${idTrabajo}`, { method: 'DELETE' });
+    } catch {
+      // Limpieza best-effort: el backend también caduca trabajos por TTL.
+    }
   }
 
   // ------------------------------------------------------------ privados
@@ -281,8 +382,9 @@ export class ClienteBackendLocal implements ClienteBackend {
       }
     } catch (error) {
       if (error instanceof ErrorCancelacion || senal?.aborted) {
-        // Cancelación del usuario: avisar al backend (mejor esfuerzo).
-        void fetch(`${base}/api/v1/${capacidad}/trabajos/${idTrabajo}`, { method: 'DELETE' }).catch(() => undefined);
+        // Cancelación del usuario: avisar al backend (mejor esfuerzo). Si el
+        // trabajo ya estaba en terminal, DELETE además borra sus archivos.
+        void this.eliminarTrabajo(capacidad, idTrabajo);
       }
       throw error;
     }
@@ -383,6 +485,17 @@ export class ClienteBackendLocal implements ClienteBackend {
           reintentable: true,
         });
       }
+      if (respuesta.status === 507) {
+        const problema = (await respuesta.json().catch(() => null)) as ProblemaBackend | null;
+        throw new ErrorTemporal({
+          codigo: 'BACKEND_ALMACENAMIENTO_LLENO',
+          mensaje: problema?.detalle ?? 'El backend se quedó sin espacio para trabajos temporales (507).',
+          mensajeUsuario:
+            'El backend local no tiene espacio temporal libre: espera a que terminen los trabajos en curso, ' +
+            'reinicia el backend para limpiar temporales o sube TELAR_LIMITE_BYTES_DATOS_MB.',
+          reintentable: true,
+        });
+      }
       if (respuesta.status === 422 || respuesta.status === 409) {
         const problema = (await respuesta.json().catch(() => null)) as ProblemaBackend | null;
         throw this.traducirProblema(problema, respuesta.status);
@@ -404,6 +517,7 @@ export class ClienteBackendLocal implements ClienteBackend {
           reintentable: true,
         });
       }
+      this.trabajosVivos.set(`${capacidad}/${cuerpo.id}`, { capacidad, idTrabajo: cuerpo.id });
       return cuerpo.id;
     }
   }

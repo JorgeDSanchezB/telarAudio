@@ -78,6 +78,23 @@ export class TranscodificadorWasm {
     } finally {
       await ffmpeg.deleteFile('entrada.rescate').catch(() => undefined);
       await ffmpeg.deleteFile('salida.rescate.wav').catch(() => undefined);
+      // Liberar el worker WASM (su heap puede quedar en cientos de MB tras
+      // transcodificar un archivo grande). Se recarga al siguiente rescate.
+      await this.liberarInstancia();
+    }
+  }
+
+  /** Termina la instancia de ffmpeg.wasm y olvida la referencia (libera RAM). */
+  private async liberarInstancia(): Promise<void> {
+    const instancia = this.instancia;
+    this.instancia = null;
+    this.cargando = null;
+    if (instancia) {
+      try {
+        await instancia.terminate();
+      } catch {
+        // Ya terminada o worker caído: no hay nada que liberar.
+      }
     }
   }
 

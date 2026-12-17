@@ -32,8 +32,47 @@ const esquemaBackend = z.strictObject({
   backoffBaseMs: z.number().int().min(50).max(10_000).default(400),
 });
 
+const esquemaTrozos = z.strictObject({
+  /** Si está activo, el Modo Exprés procesa por trozos los audios largos. */
+  habilitado: z.boolean().default(true),
+  /** A partir de esta duración la narración se procesa por trozos (ms). */
+  umbralDuracionMs: z.number().int().min(60_000).max(7_200_000).default(1_500_000),
+  /** Duración de cada trozo de procesamiento (ms). */
+  duracionTrozoMs: z.number().int().min(30_000).max(900_000).default(300_000),
+  /** Archivos de subida a partir de este tamaño se registran como audio largo (backend). */
+  umbralSubidaLargaMb: z.number().int().min(4).max(2048).default(40),
+  /** Tamaño máximo de cada petición HTTP Range al leer la voz por trozos (MB). */
+  maxBytesLecturaMb: z.number().int().min(2).max(128).default(16),
+});
+
+const esquemaSfx = z.strictObject({
+  /**
+   * Tiempo mínimo (ms) entre dos disparos del mismo efecto (o de sus variantes
+   * en conflicto): un efecto no vuelve a sonar hasta pasado este margen. Evita
+   * dobles golpes en frases con dos palabras del mismo grupo («destello
+   * mágico») y permite alargarlo por efecto en `catalogos.sfx`.
+   */
+  separacionMinimaMs: z.number().int().min(0).max(60_000).default(4000),
+});
+
+const esquemaMusicaConfig = z.strictObject({
+  /** Fundido de entrada/salida (ms) al cambiar de pista entre secciones de tensión. */
+  crucePistasMs: z.number().int().min(100).max(10_000).default(1500),
+  /** Duración mínima (ms) de una sección antes de cambiar de pista musical. */
+  duracionMinimaSeccionMs: z.number().int().min(10_000).max(3_600_000).default(90_000),
+});
+
 const esquemaAudio = z.strictObject({
   tasaMuestreo: z.union([z.literal(44_100), z.literal(48_000)]).default(48_000),
+  trozos: esquemaTrozos.default({
+    habilitado: true,
+    umbralDuracionMs: 1_500_000,
+    duracionTrozoMs: 300_000,
+    umbralSubidaLargaMb: 40,
+    maxBytesLecturaMb: 16,
+  }),
+  sfx: esquemaSfx.default({ separacionMinimaMs: 4000 }),
+  musica: esquemaMusicaConfig.default({ crucePistasMs: 1500, duracionMinimaSeccionMs: 90_000 }),
 });
 
 const esquemaLineaTiempo = z.strictObject({
@@ -76,6 +115,12 @@ const esquemaProyectos = z.strictObject({
 const esquemaTranscripcion = z.strictObject({
   /** Modelo Whisper por defecto del nodo (tiny/base/small). */
   modeloDefecto: z.enum(['tiny', 'base', 'small']).default('small'),
+  /**
+   * Tolerancia (ms) al reutilizar una transcripción guardada: si su duración
+   * difiere de la voz en más de este margen se rechaza (no coincide con la
+   * narración elegida).
+   */
+  toleranciaDuracionMs: z.number().int().min(0).max(60_000).default(5_000),
 });
 
 /**
@@ -107,14 +152,20 @@ const esquemaPresetExpres = z.strictObject({
     desplazamientoMs: z.number().int().min(-2000).max(2000),
   }),
   musica: z.strictObject({
-    /** id de una entrada de catalogos.musica (se resuelve al activo real al tejer). */
+    /** id de una entrada de catalogos.musica (pista fija o de partida). */
     idCatalogo: z.string().min(1),
+    /** Si es true, la pista cambia según la tensión (bandas de catalogos.musica). */
+    variarPorTension: z.boolean(),
+    /** Volumen base de la música RELATIVO a la voz (dB, negativo = por debajo). */
     gananciaMusicaDb: z.number().min(-40).max(0),
     ducking: z.boolean(),
     gananciaDuckingDb: z.number().min(-24).max(0),
   }),
   masterizado: z.strictObject({
-    objetivoDbfs: z.number().min(-30).max(0),
+    /** Sonoridad objetivo (RMS con compuerta, dBFS) a la que se lleva la voz. */
+    objetivoRmsDb: z.number().min(-40).max(-6),
+    /** Techo de pico tras el limitador (dBFS). */
+    picoMaximoDbfs: z.number().min(-6).max(0),
   }),
 });
 
@@ -140,12 +191,16 @@ const esquemaCatalogoSfx = z.strictObject({
   ruta: z.string().min(1).startsWith('/'),
   terminos: z.array(z.string().min(1)).min(1),
   gananciaDb: z.number().min(-40).max(6).optional(),
+  /** Tope opcional de reproducción (ms) para efectos ambientales largos. */
+  duracionMaximaMs: z.number().int().min(100).max(120_000).optional(),
+  /** Separa más este efecto (ms); solo puede ALARGAR audio.sfx.separacionMinimaMs. */
+  separacionMinimaMs: z.number().int().min(0).max(120_000).optional(),
 });
 
 const esquemaCatalogoMusica = z.strictObject({
   id: z.string().min(1),
   nombre: z.string().min(1),
-  /** Ruta pública del WAV (se importa a la biblioteca al primer uso). */
+  /** Ruta pública del audio (se importa a la biblioteca al primer uso). */
   ruta: z.string().min(1).startsWith('/'),
   /** Banda de tensión [min,max] a la que encaja (0–100). */
   bandaTension: z.tuple([z.number().min(0).max(100), z.number().min(0).max(100)]),

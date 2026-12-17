@@ -8,7 +8,9 @@
 import { ErrorValidacion } from '@telar/motor';
 import type { DefinicionNodo } from '@telar/motor';
 import { calcularPicoDbfs } from '../nucleo/picos';
-import { renderizarAActivo } from './util-render';
+import { codificarWav } from '../nucleo/codificarWav';
+import { medirRmsDb, masterizarCanales } from '../nucleo/sonoridad';
+import { normalizarNombreWav, renderizarAActivo } from './util-render';
 
 /** Límite de ganancia aplicable en una sola pasada, en dB. */
 export const LIMITE_GANANCIA_DB = 48;
@@ -33,8 +35,10 @@ export function crearDefinicionGanancia(): DefinicionNodo {
         opciones: [
           { valor: 'ganancia_fija', etiqueta: 'Ganancia fija' },
           { valor: 'normalizar_pico', etiqueta: 'Normalizar pico' },
+          { valor: 'normalizar_sonoridad', etiqueta: 'Normalizar sonoridad (RMS + limitador)' },
         ],
-        descripcion: 'Fija aplica los dB indicados; normalizar ajusta para que el punto más alto alcance el objetivo.',
+        descripcion:
+          'Fija aplica los dB indicados; normalizar pico ajusta al punto más alto; normalizar sonoridad lleva el habla a un nivel RMS objetivo y contiene los picos con un limitador.',
       },
       {
         tipo: 'numero',
@@ -57,6 +61,28 @@ export function crearDefinicionGanancia(): DefinicionNodo {
         paso: 0.5,
         unidad: 'dBFS',
         descripcion: 'Solo en modo "Normalizar pico": nivel máximo permitido.',
+      },
+      {
+        tipo: 'numero',
+        clave: 'objetivoRmsDb',
+        etiqueta: 'Sonoridad objetivo',
+        defecto: -18,
+        min: -40,
+        max: -6,
+        paso: 0.5,
+        unidad: 'dBFS',
+        descripcion: 'Solo en modo "Normalizar sonoridad": nivel RMS (con compuerta) al que se lleva el habla.',
+      },
+      {
+        tipo: 'numero',
+        clave: 'picoMaximoDbfs',
+        etiqueta: 'Techo de pico',
+        defecto: -1,
+        min: -6,
+        max: 0,
+        paso: 0.5,
+        unidad: 'dBFS',
+        descripcion: 'Solo en modo "Normalizar sonoridad": techo que garantiza el limitador.',
       },
     ],
     modosDeFallo: [
@@ -95,6 +121,49 @@ export function crearDefinicionGanancia(): DefinicionNodo {
 
         let gananciaDb: number;
         const modo = entrada.parametros.modo as string;
+        const meta = contexto.servicios.activos.obtenerMeta(valorEntrada.idActivo);
+        if (modo === 'normalizar_sonoridad') {
+          contexto.reportarProgreso(0.3, 'Midiendo sonoridad (RMS con compuerta)…');
+          const canales: Float32Array[] = [];
+          for (let canal = 0; canal < buffer.numberOfChannels; canal += 1) {
+            canales.push(buffer.getChannelData(canal));
+          }
+          const rms = medirRmsDb(canales, buffer.sampleRate);
+          if (!Number.isFinite(rms)) {
+            throw new ErrorValidacion({
+              codigo: 'GANANCIA_AUDIO_SILENTE',
+              mensaje: 'El audio es silencio absoluto; no hay sonoridad que normalizar.',
+              mensajeUsuario: 'No se puede normalizar un audio completamente silencioso.',
+              reintentable: false,
+            });
+          }
+          contexto.reportarProgreso(0.45, 'Masterizando: ganancia + limitador de pico…');
+          const resultado = masterizarCanales(canales, buffer.sampleRate, {
+            objetivoRmsDb: entrada.parametros.objetivoRmsDb as number,
+            picoMaximoDbfs: entrada.parametros.picoMaximoDbfs as number,
+          });
+          contexto.registrar(
+            `Sonoridad medida: ${rms.toFixed(2)} dBFS; ganancia aplicada: ${resultado.gananciaDb.toFixed(2)} dB; ` +
+              `pico final: ${resultado.picoFinalDbfs.toFixed(2)} dBFS (techo ${String(entrada.parametros.picoMaximoDbfs)} dBFS).`,
+          );
+          contexto.reportarProgreso(0.8, 'Codificando WAV…');
+          const bytes = codificarWav(resultado.canales, buffer.sampleRate);
+          const nombre = `Masterizado (${resultado.gananciaDb >= 0 ? '+' : ''}${resultado.gananciaDb.toFixed(1)} dB) — ${meta?.nombre ?? 'audio'}`;
+          const registrado = await contexto.servicios.activos.poner(
+            new Blob([bytes as unknown as BlobPart], { type: 'audio/wav' }),
+            {
+              nombre: normalizarNombreWav(nombre),
+              mime: 'audio/wav',
+              duracionMs: Math.round(buffer.duration * 1000),
+              tasaMuestreo: buffer.sampleRate,
+              canales: resultado.canales.length,
+              bytes: bytes.byteLength,
+              origen: 'nodo',
+            },
+          );
+          contexto.reportarProgreso(0.98, 'Guardando resultado en la biblioteca…');
+          return { salidas: { salida: { tipo: 'audio', idActivo: registrado.id } } };
+        }
         if (modo === 'normalizar_pico') {
           contexto.reportarProgreso(0.3, 'Midiendo pico…');
           const canales: Float32Array[] = [];
@@ -117,7 +186,6 @@ export function crearDefinicionGanancia(): DefinicionNodo {
           gananciaDb = entrada.parametros.gananciaDb as number;
         }
 
-        const meta = contexto.servicios.activos.obtenerMeta(valorEntrada.idActivo);
         const duracionMs = Math.round(buffer.duration * 1000);
         const resultado = await renderizarAActivo(
           {

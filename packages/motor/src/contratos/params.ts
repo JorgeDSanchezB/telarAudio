@@ -57,11 +57,20 @@ export interface ParametroActivo extends BaseParametro {
   defecto: string;
 }
 
+/** Texto libre corto (identificadores, rutas, notas). */
+export interface ParametroTexto extends BaseParametro {
+  tipo: 'texto';
+  defecto: string;
+  /** Longitud máxima admitida (por defecto 256 si se omite). */
+  maxLongitud?: number;
+}
+
 export type EspecificacionParametro =
   | ParametroNumero
   | ParametroBooleano
   | ParametroOpcion
-  | ParametroActivo;
+  | ParametroActivo
+  | ParametroTexto;
 
 /** Límites que gobiernan la validación de especificaciones y de valores. */
 export interface LimitesParametros {
@@ -221,8 +230,21 @@ export function validarEspecificacionParametros(
         }
         break;
       }
+      case 'texto': {
+        if (typeof spec.defecto !== 'string') {
+          errores.push({ clave, codigo: 'PARAM_DEFECTO_INVALIDO', mensaje: `El valor por defecto de ${donde} debe ser una cadena.` });
+          break;
+        }
+        if (spec.maxLongitud !== undefined && (typeof spec.maxLongitud !== 'number' || !Number.isInteger(spec.maxLongitud) || spec.maxLongitud <= 0)) {
+          errores.push({ clave, codigo: 'PARAM_LONGITUD_INVALIDA', mensaje: `La longitud máxima de ${donde} debe ser un entero positivo.` });
+        }
+        if (spec.maxLongitud !== undefined && spec.defecto.length > spec.maxLongitud) {
+          errores.push({ clave, codigo: 'PARAM_DEFECTO_INVALIDO', mensaje: `El valor por defecto de ${donde} excede la longitud máxima (${spec.maxLongitud}).` });
+        }
+        break;
+      }
       default:
-        errores.push({ clave, codigo: 'PARAM_TIPO_DESCONOCIDO', mensaje: `El tipo de ${donde} no es uno de numero|booleano|opcion|activo.` });
+        errores.push({ clave, codigo: 'PARAM_TIPO_DESCONOCIDO', mensaje: `El tipo de ${donde} no es uno de numero|booleano|opcion|activo|texto.` });
     }
   }
   return errores.length > 0 ? { ok: false, errores } : { ok: true, valores: {} };
@@ -318,6 +340,17 @@ export function validarValoresParametros(
       case 'activo': {
         if (typeof bruto !== 'string' || bruto.length === 0 || bruto.length > 128) {
           errores.push({ clave: spec.clave, codigo: 'PARAM_ACTIVO_INVALIDO', mensaje: `El parámetro "${spec.clave}" debe ser el identificador de un activo de la biblioteca.` });
+        } else {
+          resueltos[spec.clave] = bruto;
+        }
+        break;
+      }
+      case 'texto': {
+        const maxLongitud = spec.maxLongitud ?? 256;
+        if (typeof bruto !== 'string') {
+          errores.push({ clave: spec.clave, codigo: 'PARAM_TIPO_INVALIDO', mensaje: `El parámetro "${spec.clave}" debe ser texto.` });
+        } else if (bruto.length > maxLongitud) {
+          errores.push({ clave: spec.clave, codigo: 'PARAM_LONGITUD_EXCEDIDA', mensaje: `El parámetro "${spec.clave}" no puede superar ${maxLongitud} caracteres.` });
         } else {
           resueltos[spec.clave] = bruto;
         }

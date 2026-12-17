@@ -13,7 +13,7 @@ import json
 from collections.abc import Callable
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from ..config import Ajustes
 from ..limitador import LimitadorTasa
@@ -65,30 +65,40 @@ def crear_router_capacidad(
             ) from error
         parametros_capacidad = desde_dict(valores)
 
-        datos = bytearray()
-        while True:
-            fragmento = await archivo.read(1024 * 1024)
-            if not fragmento:
-                break
-            datos.extend(fragmento)
-            if len(datos) > ajustes.max_bytes_subida:
+        # La subida se vuelca a disco por bloques (1 MB): nunca se acumula el
+        # archivo entero en RAM del backend (una narración de 2 h son ~130 MB).
+        trabajo = gestor.preparar()
+        try:
+            assert trabajo.entrada is not None
+            tamano = 0
+            with trabajo.entrada.open("wb") as destino:
+                while True:
+                    fragmento = await archivo.read(1024 * 1024)
+                    if not fragmento:
+                        break
+                    tamano += len(fragmento)
+                    if tamano > ajustes.max_bytes_subida:
+                        raise ErrorNegocio(
+                            413,
+                            "Archivo demasiado grande",
+                            f"El archivo supera el máximo de {ajustes.max_bytes_subida} bytes configurado en el backend.",
+                            "ARCHIVO_GRANDE",
+                            "validacion",
+                        )
+                    destino.write(fragmento)
+            if tamano == 0:
                 raise ErrorNegocio(
-                    413,
-                    "Archivo demasiado grande",
-                    f"El archivo supera el máximo de {ajustes.max_bytes_subida} bytes configurado en el backend.",
-                    "ARCHIVO_GRANDE",
+                    422,
+                    "Archivo vacío",
+                    "El archivo subido está vacío.",
+                    "ARCHIVO_VACIO",
                     "validacion",
                 )
-        if len(datos) == 0:
-            raise ErrorNegocio(
-                422,
-                "Archivo vacío",
-                "El archivo subido está vacío.",
-                "ARCHIVO_VACIO",
-                "validacion",
-            )
+        except BaseException:
+            gestor.descartar(trabajo)
+            raise
 
-        trabajo = await gestor.crear(bytes(datos), parametros_capacidad)
+        gestor.iniciar(trabajo, parametros_capacidad)
         return JSONResponse(
             status_code=202,
             content={
@@ -128,7 +138,7 @@ def crear_router_capacidad(
         return trabajo.vista_publica()
 
     @router.get("/trabajos/{id_trabajo}/resultado")
-    async def resultado_trabajo(id_trabajo: str) -> FileResponse:
+    async def resultado_trabajo(id_trabajo: str, request: Request):
         trabajo = gestor.obtener(id_trabajo)
         if trabajo is None:
             raise ErrorNegocio(
@@ -147,10 +157,44 @@ def crear_router_capacidad(
                 "temporal",
                 reintentable=True,
             )
-        return FileResponse(trabajo.salida, media_type=media_type, filename=nombre_resultado)
+        ruta = trabajo.salida
+        tamano = ruta.stat().st_size
+        rango = request.headers.get("range")
+        if rango and rango.lower().startswith("bytes="):
+            # Lectura por rangos (audios largos: el cliente descarga el WAV
+            # por trozos sin traer gigabytes de una vez). Solo un rango simple.
+            especificacion = rango[6:].split(",", 1)[0].strip()
+            try:
+                desde_texto, hasta_texto = especificacion.split("-", 1)
+                inicio = int(desde_texto)
+                fin = int(hasta_texto) if hasta_texto else tamano - 1
+            except ValueError:
+                inicio, fin = -1, -1
+            if inicio < 0 or inicio >= tamano or fin < inicio:
+                return Response(
+                    status_code=416,
+                    headers={"Content-Range": f"bytes */{tamano}", "Accept-Ranges": "bytes"},
+                )
+            fin = min(fin, tamano - 1)
+            with ruta.open("rb") as archivo:
+                archivo.seek(inicio)
+                datos = archivo.read(fin - inicio + 1)
+            return Response(
+                content=datos,
+                status_code=206,
+                media_type=media_type,
+                headers={
+                    "Content-Range": f"bytes {inicio}-{fin}/{tamano}",
+                    "Accept-Ranges": "bytes",
+                    "Content-Length": str(len(datos)),
+                },
+            )
+        respuesta = FileResponse(ruta, media_type=media_type, filename=nombre_resultado)
+        respuesta.headers["Accept-Ranges"] = "bytes"
+        return respuesta
 
     @router.delete("/trabajos/{id_trabajo}", status_code=204)
-    async def cancelar_trabajo(id_trabajo: str) -> JSONResponse:
+    async def cancelar_trabajo(id_trabajo: str) -> Response:
         trabajo = gestor.obtener(id_trabajo)
         if trabajo is None:
             raise ErrorNegocio(
@@ -160,7 +204,10 @@ def crear_router_capacidad(
                 "TRABAJO_NO_ENCONTRADO",
                 "validacion",
             )
-        gestor.cancelar(id_trabajo)
-        return JSONResponse(status_code=204, content=None)
+        # Si el trabajo ya terminó, DELETE lo borra de verdad (registro y
+        # archivos): es lo que hace el cliente al consumir el resultado. Si
+        # sigue vivo, lo cancela y los archivos se borran al detenerse.
+        gestor.eliminar(id_trabajo)
+        return Response(status_code=204)
 
     return router

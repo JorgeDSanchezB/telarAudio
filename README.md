@@ -21,7 +21,7 @@ Todo el procesamiento ligero ocurre **en tu navegador** (Chrome de escritorio). 
 | Nodo **Eliminar muletillas** (catálogo en config, revisión aprobar/rechazar) | **Implementado y verificado en navegador** | `packages/nodos` |
 | Nodo **Análisis de tensión** (heurística explicable, curva corregible arrastrando) | **Implementado y verificado en navegador** (variante LLM pendiente de decisión) | `packages/nodos` |
 | Nodo **Efectos de sonido por contexto** (diccionario en config, colocaciones activables) | **Implementado y verificado en navegador** | `packages/nodos`, `public/sfx` |
-| Nodo **Música de fondo** (loop por tensión + ducking por energía de voz) | **Implementado y verificado en navegador** | `packages/nodos`, `public/musica` |
+| Nodo **Música de fondo** (cambia de pista según la tensión del relato, nivel relativo a la voz, ducking por energía de voz y crossfade entre secciones) | **Implementado y probado** (núcleo puro con secciones por banda de tensión, ganancia relativa `gananciaMusicaRelativaDb` y pruebas del nodo con catálogo; ADR-019) | `packages/nodos`, `public/musica` |
 | UI de nodos visuales (arrastrar, conectar, desconectar, estados, progreso, borrado con Suprimir/Retroceso y multiselección con Mayús) | **Implementada y verificada en navegador** | `packages/ui` |
 | Editor de línea de tiempo (waveforms, mover/recortar/dividir, undo/redo, corte destructivo persistente) | **Implementado y verificado en navegador** | `packages/ui`, `packages/linea-tiempo` |
 | Backend opcional FastAPI (trabajos con progreso, cancelación, paginación, rate limit, RFC 7807) | **Implementado y probado** (incluida transcripción real con voz) | `backend` |
@@ -30,9 +30,14 @@ Todo el procesamiento ligero ocurre **en tu navegador** (Chrome de escritorio). 
 | Subida de audio con transcodificación de rescate (AMR, 3gp, WMA, ALAC…) | **Implementada y verificada en navegador** (rescate con backend real y con ffmpeg.wasm; aviso por etapa y error honesto si ambos fallan) | `packages/app`, `backend` |
 | Guardar/cargar proyectos `.telar.json` (línea de tiempo con audio embebido sin pérdida + transcripciones/datos con sus revisiones) | **Implementado y verificado en navegador** (ida y vuelta completa: guardar → recargar → cargar) | `packages/app` (ADR-016) |
 | **Modo Exprés** (`/expres`): sube narración → elige acabado → episodio terminado (todo activo por defecto, conmutadores, presets optimizados, re-tejido con caché, «continuar sin la etapa fallida») | **Implementado y verificado en navegador** (tejido E2E completo con backend real: limpieza, Whisper, SFX, muletillas, tensión, música, masterizado) | `packages/app` (ADR-017) |
+| **Transcripción reutilizable en el Modo Exprés** (descargar «Transcripción .json» y subirla en otra prueba para omitir Whisper) | **Implementado y probado** (nodo `transcripcion-archivo` sin backend, validación de formato y duración con `transcripcion.toleranciaDuracionMs`, planificador y tejido por trozos; ADR-019) | `packages/nodos`, `packages/app` |
+| **Tejido por trozos de audios largos** (subida > 40 MB o narración > 25 min): la voz se queda como WAV en el backend y se lee por HTTP Range; se procesa en trozos de 5 min sin decodificar el audio entero en el navegador | **Implementado y verificado con backend real** (grabación de 25 min / 1454 s: limpieza + Whisper + muletillas + masterizado en ~47 s, RMS final −19.5 dBFS y pico −1.0 dBFS; mezcla de voz/SFX/música por trozos cubierta con pruebas unitarias; el resultado se descarga en WAV y no se abre entero en el estudio) | `packages/app` (ADR-018), `backend` (Range HTTP) |
+| **Catálogo real de SFX y música** (37 efectos y 9 pistas desde `sources/`, normalizados a 48 kHz y volumen homogéneo, con términos disparadores en español) | **Implementado y verificado** (catálogo en `config.default.json`, archivos en `public/sfx` y `public/musica`; disparo por **palabra suelta** sin tildes y con plural: «magico» → Destello mágico; si una palabra coincide con varios efectos —«trueno» → cercano/lejano— suena **uno solo** alternando, y `audio.sfx.separacionMinimaMs` evita dobles disparos) | `packages/app/src/config`, `packages/app/public`, `packages/nodos/src/nucleo/sfx.ts` |
+| **Masterizado por sonoridad** (RMS con compuerta + limitador de pico con anticipación, en lugar de normalizar solo el pico) | **Implementado y probado** (lógica pura + integración con backend real; corrige la voz baja cuando la grabación tiene picos aislados) | `packages/nodos/src/nucleo/sonoridad.ts` |
 | Persistencia automática entre sesiones (IndexedDB/OPFS) | **NO implementada**: los proyectos se guardan/cargan a mano con «Guardar/Abrir»; el guardado automático sigue en `docs/pending/persistencia-opfs.md` | `docs/pending/` |
+| **Limpieza de temporales y memoria** (trabajos del backend borrados al consumir el resultado, barrido de huérfanos al arrancar, TTL 30 min, tope de disco 6 GB, subida en streaming, modelo Whisper liberado tras cada transcripción, liberación de ffmpeg.wasm y del PCM por trozos) | **Implementado y probado** (pruebas del backend para borrado por DELETE, huérfanos y cupo; el arranque purgó 9,5 GB de trabajos huérfanos; ADR-020) | `backend`, `packages/app` |
 
-La lista completa de decisiones técnicas está en `docs/decisions/` (ADR-001…ADR-017).
+La lista completa de decisiones técnicas está en `docs/decisions/` (ADR-001…ADR-020).
 
 ---
 
@@ -74,7 +79,7 @@ El nodo de transcripción usa [faster-whisper](https://github.com/SYSTRAN/faster
 
 La app lo detecta sola (indicador «Backend local activo» en la barra superior; botón «Comprobar» para reintentar). La app se conecta al backend a través de la ruta `/backend` de su propio origen: Next la redirige a `127.0.0.1:8000` (ver `packages/app/next.config.ts`), de modo que funciona igual en local y detrás de proxies que solo exponen un puerto. Para apuntar a otra dirección, cambia `backend.url` en `packages/app/src/config/config.default.json` (acepta una URL absoluta `http://…` o una ruta raíz `/…`). Para el filtro `arnndn` (RNNoise) coloca un modelo `.rnnn` en `backend/modelos/std.rnnn` (p. ej. de [rnnoise-models](https://github.com/GregorR/rnnoise-models)); el filtro `afftdn` no necesita nada.
 
-Configuración del backend (límites, tasa, TTL, mapeos de intensidad): variables con prefijo `TELAR_` o archivo `backend/.env`; ver `backend/app/config.py`.
+Configuración del backend (límites, tasa, TTL, cupo de disco, mapeos de intensidad): variables con prefijo `TELAR_` o archivo `backend/.env`; ver `backend/app/config.py` y ADR-020 (los trabajos temporales se borran al consumir el resultado, caducan a los 30 min y se limpian al arrancar; cupo por defecto 6 GB).
 
 ## Pruebas y verificación
 
@@ -134,7 +139,7 @@ telar-audio/
 ├── docs/
 │   ├── arquitectura/   # Fases 1–5: plan, modelo de datos, renderizado, inserción extensible
 │   ├── api/            # Contratos HTTP y del AudioProcessor
-│   ├── decisions/      # ADR-001…ADR-015
+│   ├── decisions/      # ADR-001…ADR-020
 │   └── pending/        # Lo no implementado (persistencia OPFS, picos en Worker), con contrato y plan
 └── scripts/            # preparar-ffmpeg.mjs
 ```
@@ -150,6 +155,7 @@ telar-audio/
 | Botón MP3 → `FFMPEG_NO_PREPARADO` | Ejecuta `npm run preparar:ffmpeg` una sola vez y reintenta. |
 | «Ese archivo no se pudo decodificar» (AUDIO_NO_DECODIFICABLE) | El códec no es soportado por el navegador y la transcodificación automática falló. Si el backend local está activo se usa él primero; si no, ffmpeg.wasm (`npm run preparar:ffmpeg`, una vez). La carga de ffmpeg.wasm tiene límite de tiempo (`ffmpegMp3.timeoutCargaMs`), así que una descarga atascada ya no deja la subida colgada: verás el error con la causa exacta. Si el mensaje dice que «ni FFmpeg pudo leerlo», el archivo está corrupto o no es audio. |
 | La página se queda en «Cargando Telar Audio…» accediendo por IP | En desarrollo, Next 16 solo admite por defecto `localhost`: usa `http://localhost:3000` o añade tu host a `allowedDevOrigins` en `packages/app/next.config.ts`. |
+| Un audio largo (> 40 MB o > 25 min) no se puede tejer | El tejido por trozos necesita el **backend local** activo (capacidades `transcodificar`, `transcripcion` y, si aplica, `limpieza-ruido`): arranca uvicorn y pulsa «Comprobar» en el Modo Exprés. El episodio tejido por trozos se descarga en WAV (el botón MP3 y «Refinar en el estudio» quedan deshabilitados con la razón visible porque no cabe entero en el navegador). |
 | Un nodo queda «Bloqueado» | Su entrada viene de un nodo desactivado o con error: el inspector muestra el motivo exacto. Reactiva o corrige el nodo aguas arriba. |
 | La caché muestra resultados antiguos tras cambiar algo externo | Usa «⟳ Invalidar caché» en el inspector del nodo (invalida la rama). Las revisiones de datos (excluir muletilla, corregir curva, apagar colocación) ya invalidan solas a los consumidores. |
 

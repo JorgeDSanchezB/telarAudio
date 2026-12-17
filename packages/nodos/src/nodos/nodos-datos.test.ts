@@ -18,6 +18,7 @@ import type {
   ValorParametro,
 } from '@telar/motor';
 import { crearDefinicionTranscripcion, CAPACIDAD_TRANSCRIPCION } from './transcripcion-whisper';
+import { crearDefinicionTranscripcionArchivo } from './transcripcion-archivo';
 import { crearDefinicionMuletillas } from './eliminacion-muletillas';
 import { crearDefinicionTension } from './analisis-tension';
 import { crearDefinicionSfx } from './colocacion-sfx';
@@ -56,6 +57,8 @@ function crearEntorno(backend?: ClienteBackend, muletillas?: string[]): Entorno 
   const activos = new Map<string, { meta: MetadatosActivo; bytes: Uint8Array }>();
   const config = new Map<string, unknown>();
   config.set('catalogos.muletillas', muletillas ?? ['eh', 'mmm', 'o sea']);
+  config.set('audio.musica.crucePistasMs', 1500);
+  config.set('audio.musica.duracionMinimaSeccionMs', 1000);
   const fetchRutas = new Map<string, Uint8Array>();
   const mezclas: Array<{ elementos: number; duracionTotalMs: number }> = [];
 
@@ -188,6 +191,55 @@ function entrada(
     entradas: puertos as Record<string, EntradaEjecucion['entradas'][string]>,
   };
 }
+
+// ------------------------------------------------------- transcripción archivo
+
+describe('nodo transcripcion-archivo', () => {
+  it('emite el dato transcripcion/v1 registrado sin usar backend', async () => {
+    const entorno = crearEntorno();
+    const idDato = await registrarTranscripcion(entorno);
+    const salida = await crearDefinicionTranscripcionArchivo().crearProcesador().ejecutar(
+      entrada({ idDato }, {}),
+      contextoFalso(entorno.servicios),
+    );
+    expect(salida.salidas['transcripcion']).toEqual({
+      tipo: 'dato',
+      idDato,
+      tipoDato: 'transcripcion/v1',
+    });
+  });
+
+  it('sin idDato falla con TRANSCRIPCION_ARCHIVO_SIN_ID', async () => {
+    const entorno = crearEntorno();
+    await expect(
+      crearDefinicionTranscripcionArchivo().crearProcesador().ejecutar(
+        entrada({ idDato: '' }, {}),
+        contextoFalso(entorno.servicios),
+      ),
+    ).rejects.toMatchObject({ codigo: 'TRANSCRIPCION_ARCHIVO_SIN_ID' });
+  });
+
+  it('id inexistente falla con TRANSCRIPCION_ARCHIVO_NO_ENCONTRADA', async () => {
+    const entorno = crearEntorno();
+    await expect(
+      crearDefinicionTranscripcionArchivo().crearProcesador().ejecutar(
+        entrada({ idDato: 'no-existe' }, {}),
+        contextoFalso(entorno.servicios),
+      ),
+    ).rejects.toMatchObject({ codigo: 'TRANSCRIPCION_ARCHIVO_NO_ENCONTRADA' });
+  });
+
+  it('dato que no es transcripcion/v1 falla con TRANSCRIPCION_ARCHIVO_INVALIDA', async () => {
+    const entorno = crearEntorno();
+    const dato = await entorno.datos.registrar('otro/v1', { cualquier: 'cosa' });
+    await expect(
+      crearDefinicionTranscripcionArchivo().crearProcesador().ejecutar(
+        entrada({ idDato: dato.idDato }, {}),
+        contextoFalso(entorno.servicios),
+      ),
+    ).rejects.toMatchObject({ codigo: 'TRANSCRIPCION_ARCHIVO_INVALIDA' });
+  });
+});
 
 // ------------------------------------------------------------ transcripción
 
@@ -366,6 +418,7 @@ describe('nodo colocacion-sfx', () => {
       { id: 'trueno', nombre: 'Trueno', ruta: '/sfx/trueno.wav', terminos: ['trueno'] },
       { id: 'campana', nombre: 'Campana', ruta: '/sfx/campana.wav', terminos: ['campana'] },
     ]);
+    entorno.config.set('audio.sfx.separacionMinimaMs', 4000);
     // Transcripción con "trueno" y "campana".
     const transcripcion = transcripcionEjemplo();
     transcripcion.segmentos[0]!.palabras.push(
@@ -474,6 +527,82 @@ describe('nodo asignacion-musica', () => {
     // voz + música por bloques: al menos 1 + 3 tramos (bloque 5k, loops 4k y 8k).
     expect(entorno.mezclas[0]!.elementos).toBeGreaterThanOrEqual(4);
     expect(entorno.mezclas[0]!.duracionTotalMs).toBe(10_000);
+  });
+
+  it('sin audio.musica en la configuración falla con MUSICA_CONFIG_INCOMPLETA', async () => {
+    const entorno = crearEntorno();
+    entorno.config.delete('audio.musica.crucePistasMs');
+    const idVoz = await añadirActivo(entorno, 'relato.wav', 6000);
+    const idPista = await añadirActivo(entorno, 'pista.wav', 4000);
+    const curva = await entorno.datos.registrar('tension/v1', {
+      tipoDato: 'tension/v1',
+      puntos: [{ inicioMs: 0, tension: 50 }],
+      corregible: true,
+      motor: 'heuristica',
+    });
+    await expect(
+      crearDefinicionMusica().crearProcesador().ejecutar(
+        entrada(
+          { pista: idPista, gananciaMusicaDb: -18, ducking: false, gananciaDuckingDb: -8 },
+          {
+            voz: [{ tipo: 'audio', idActivo: idVoz }],
+            curva: [{ tipo: 'dato', idDato: curva.idDato, tipoDato: 'tension/v1' }],
+          },
+        ),
+        contextoFalso(entorno.servicios),
+      ),
+    ).rejects.toMatchObject({ codigo: 'MUSICA_CONFIG_INCOMPLETA' });
+  });
+
+  it('con variarPorTension carga el catálogo y cambia de pista según la tensión', async () => {
+    const entorno = crearEntorno();
+    entorno.config.set('catalogos.musica', [
+      { id: 'calma-1', nombre: 'Calma', ruta: '/musica/calma-1.mp3', bandaTension: [0, 35] },
+      { id: 'batalla-1', nombre: 'Batalla', ruta: '/musica/batalla-1.mp3', bandaTension: [70, 100] },
+    ]);
+    const rutasPedidas: string[] = [];
+    const FETCH_PREVIO = (globalThis as { fetch: unknown }).fetch;
+    (globalThis as { fetch: unknown }).fetch = async (ruta: string) => {
+      rutasPedidas.push(String(ruta));
+      return new Response(new Blob([new Uint8Array([4, 5, 6])]), { status: 200 });
+    };
+    try {
+      const idVoz = await añadirActivo(entorno, 'relato.wav', 10_000);
+      const curva = await entorno.datos.registrar('tension/v1', {
+        tipoDato: 'tension/v1',
+        puntos: [
+          { inicioMs: 0, tension: 20 },
+          { inicioMs: 5000, tension: 90 },
+        ],
+        corregible: true,
+        motor: 'heuristica',
+      });
+      const registros: string[] = [];
+      const salida = await crearDefinicionMusica().crearProcesador().ejecutar(
+        entrada(
+          { pista: '', variarPorTension: true, gananciaMusicaDb: -18, ducking: false, gananciaDuckingDb: -8 },
+          {
+            voz: [{ tipo: 'audio', idActivo: idVoz }],
+            curva: [{ tipo: 'dato', idDato: curva.idDato, tipoDato: 'tension/v1' }],
+          },
+        ),
+        {
+          ...contextoFalso(entorno.servicios),
+          registrar: (mensaje: string) => {
+            registros.push(mensaje);
+          },
+        },
+      );
+      expect(salida.salidas['mezcla']).toMatchObject({ tipo: 'audio' });
+      expect(rutasPedidas).toEqual(['/musica/calma-1.mp3', '/musica/batalla-1.mp3']);
+      // El registro del nodo nombra las dos pistas usadas por sección.
+      expect(registros.join(' ')).toContain('Calma');
+      expect(registros.join(' ')).toContain('Batalla');
+      expect(registros.join(' ')).toMatch(/2 sección|sección\(es\)/);
+      expect(entorno.mezclas[0]!.duracionTotalMs).toBe(10_000);
+    } finally {
+      (globalThis as { fetch: unknown }).fetch = FETCH_PREVIO;
+    }
   });
 });
 

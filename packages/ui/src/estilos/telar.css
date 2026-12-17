@@ -2713,6 +2713,16 @@
   gap: 8px;
 }
 
+.tlr-exp-transcripcion {
+  margin-top: 14px;
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px dashed var(--tlr-borde);
+  background: var(--tlr-superficie);
+}
+
 .tlr-exp-modulo {
   display: flex;
   align-items: center;

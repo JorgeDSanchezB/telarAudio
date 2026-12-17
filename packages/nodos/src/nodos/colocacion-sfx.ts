@@ -131,6 +131,12 @@ export function crearDefinicionSfx(): DefinicionNodo {
         reintentable: false,
       },
       {
+        codigo: 'SFX_CONFIG_INCOMPLETA',
+        categoria: 'configuracion',
+        descripcion: 'Falta audio.sfx.separacionMinimaMs en la configuración.',
+        reintentable: false,
+      },
+      {
         codigo: 'SFX_ARCHIVO_INACCESIBLE',
         categoria: 'configuracion',
         descripcion: 'El archivo de algún efecto del catálogo no se pudo cargar.',
@@ -179,6 +185,24 @@ export function crearDefinicionSfx(): DefinicionNodo {
           });
         }
 
+        // Separación mínima entre disparos del mismo efecto (configuración
+        // validada): evita dobles golpes y reinicios de ambientes largos.
+        const separacionMinimaMs = configuracion?.leer<number>('audio.sfx.separacionMinimaMs');
+        if (
+          typeof separacionMinimaMs !== 'number' ||
+          !Number.isFinite(separacionMinimaMs) ||
+          separacionMinimaMs < 0
+        ) {
+          throw new ErrorConfiguracion({
+            codigo: 'SFX_CONFIG_INCOMPLETA',
+            mensaje: 'Falta audio.sfx.separacionMinimaMs en la configuración.',
+            mensajeUsuario:
+              'La configuración de efectos está incompleta (audio.sfx.separacionMinimaMs). ' +
+              'Revisa packages/app/src/config/config.default.json.',
+            reintentable: false,
+          });
+        }
+
         const dato = resolverDato(
           contexto,
           entrada.entradas.transcripcion ?? [],
@@ -198,6 +222,7 @@ export function crearDefinicionSfx(): DefinicionNodo {
         const plan = planSfx(transcripcion, catalogo, {
           gananciaSfxDb: entrada.parametros.gananciaSfxDb as number,
           desplazamientoMs: entrada.parametros.desplazamientoMs as number,
+          separacionMinimaMs,
         });
         contexto.registrar(
           `SFX: ${plan.activas.length} colocación(es) activa(s) de ${plan.colocaciones.length}` +
@@ -234,11 +259,13 @@ export function crearDefinicionSfx(): DefinicionNodo {
                   throw new Error(`HTTP ${respuesta.status}`);
                 }
                 const bytes = new Uint8Array(await respuesta.arrayBuffer());
+                const extension = /\.[a-z0-9]+$/i.exec(efecto.ruta)?.[0]?.toLowerCase() ?? '.wav';
+                const mime = extension === '.mp3' ? 'audio/mpeg' : 'audio/wav';
                 const meta = await contexto.servicios.activos.poner(
-                  new Blob([bytes as unknown as BlobPart], { type: 'audio/wav' }),
+                  new Blob([bytes as unknown as BlobPart], { type: mime }),
                   {
-                    nombre: `SFX — ${efecto.nombre}.wav`,
-                    mime: 'audio/wav',
+                    nombre: `SFX — ${efecto.nombre}${extension}`,
+                    mime,
                     duracionMs: null,
                     tasaMuestreo: null,
                     canales: null,
@@ -264,15 +291,23 @@ export function crearDefinicionSfx(): DefinicionNodo {
               }
             }
             const cargado = buffers.get(efecto.id)!;
+            const duracionBufferMs = Math.round(cargado.buffer.duration * 1000);
+            const duracionMs =
+              efecto.duracionMaximaMs !== undefined
+                ? Math.min(duracionBufferMs, efecto.duracionMaximaMs)
+                : duracionBufferMs;
+            const recortado = duracionMs < duracionBufferMs;
             elementos.push({
               buffer: cargado.buffer,
               inicioMs: colocacion.enMs,
-              duracionMs: Math.round(cargado.buffer.duration * 1000),
+              duracionMs,
               offsetMs: 0,
               gananciaDb:
                 (entrada.parametros.gananciaSfxDb as number) + (efecto.gananciaDb ?? 0),
               fundidoEntradaMs: 10,
-              fundidoSalidaMs: Math.round(Math.min(120, cargado.buffer.duration * 500)),
+              fundidoSalidaMs: recortado
+                ? Math.round(Math.min(1500, duracionMs * 0.2))
+                : Math.round(Math.min(120, cargado.buffer.duration * 500)),
             });
           }
         }

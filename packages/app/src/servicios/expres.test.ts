@@ -163,7 +163,8 @@ describe('configuración del Modo Exprés', () => {
       enRango(preset.sfx.desplazamientoMs, rango('colocacion-sfx', 'desplazamientoMs'));
       enRango(preset.musica.gananciaMusicaDb, rango('asignacion-musica', 'gananciaMusicaDb'));
       enRango(preset.musica.gananciaDuckingDb, rango('asignacion-musica', 'gananciaDuckingDb'));
-      enRango(preset.masterizado.objetivoDbfs, rango('ganancia', 'objetivoDbfs'));
+      enRango(preset.masterizado.objetivoRmsDb, rango('ganancia', 'objetivoRmsDb'));
+      enRango(preset.masterizado.picoMaximoDbfs, rango('ganancia', 'picoMaximoDbfs'));
       esOpcionValida('transcripcion-whisper', 'modelo', preset.transcripcion.modelo);
       esOpcionValida('transcripcion-whisper', 'idioma', preset.transcripcion.idioma);
       const catalogoMusical = config.catalogos.musica.find((p) => p.id === preset.musica.idCatalogo);
@@ -184,17 +185,17 @@ describe('presetExpres', () => {
 
 describe('resolverPistaMusical', () => {
   const activos = [
-    { id: 'a1', nombre: 'Música ejemplo — Ambiente — calma.wav' },
+    { id: 'a1', nombre: 'Música ejemplo — Calma 1.mp3' },
     { id: 'a2', nombre: 'narración.wav' },
   ];
 
   it('resuelve la pista del catálogo a un activo por nombre', () => {
-    expect(resolverPistaMusical(activos as never, config, 'calma')).toBe('a1');
+    expect(resolverPistaMusical(activos as never, config, 'calma-1')).toBe('a1');
   });
 
   it('devuelve null si la pista no está en la biblioteca', () => {
     expect(
-      resolverPistaMusical([{ id: 'otro', nombre: 'solo voz.wav' }] as never, config, 'calma'),
+      resolverPistaMusical([{ id: 'otro', nombre: 'solo voz.wav' }] as never, config, 'calma-1'),
     ).toBeNull();
   });
 
@@ -245,15 +246,54 @@ describe('planificarGrafoExpres — las 64 combinaciones', () => {
     expect(plan.nodos.map((n) => n.tipo)).toEqual(['fuente-audio', 'limpieza-ruido', 'ganancia']);
   });
 
-  it('la música sin pista en la biblioteca falla con error tipado', () => {
+  it('la música sin pista en la biblioteca falla con error tipado (si no varía por tensión)', () => {
+    const presetPistaFija = {
+      ...preset,
+      musica: { ...preset.musica, variarPorTension: false },
+    };
     expect(() =>
       planificarGrafoExpres(registro, {
         activoVoz: ID_VOZ,
         idPistaMusical: '',
         modulos: TODO_ACTIVO,
-        preset,
+        preset: presetPistaFija,
       }),
     ).toThrowError(/EXPRES_SIN_MUSICA_EN_BIBLIOTECA|no está en la biblioteca/);
+  });
+
+  it('con variación por tensión no exige pista en la biblioteca (la carga el nodo del catálogo)', () => {
+    const plan = planificarGrafoExpres(registro, {
+      activoVoz: ID_VOZ,
+      idPistaMusical: '',
+      modulos: TODO_ACTIVO,
+      preset,
+    });
+    montarEnGrafo(plan);
+    const musica = plan.nodos.find((n) => n.tipo === 'asignacion-musica')!;
+    expect(musica.parametros.variarPorTension).toBe(preset.musica.variarPorTension);
+  });
+
+  it('con transcripción subida usa transcripcion-archivo (sin Whisper ni backend)', () => {
+    const plan = planificarGrafoExpres(registro, {
+      activoVoz: ID_VOZ,
+      idPistaMusical: ID_MUSICA,
+      idTranscripcionSubida: 'dato-transcripcion-1',
+      modulos: TODO_ACTIVO,
+      preset,
+    });
+    montarEnGrafo(plan);
+    expect(plan.nodos.some((n) => n.tipo === 'transcripcion-whisper')).toBe(false);
+    const archivo = plan.nodos.find((n) => n.tipo === 'transcripcion-archivo')!;
+    expect(archivo.parametros.idDato).toBe('dato-transcripcion-1');
+    expect(plan.idNodoTranscripcion).toBe(archivo.id);
+    // No recibe audio: su transcripción ya existe en la sesión.
+    expect(plan.conexiones.some((c) => c.destino.nodo === archivo.id)).toBe(false);
+    // Los consumidores (sfx, muletillas, tensión) siguen conectados a su salida.
+    const consumidores = plan.conexiones.filter((c) => c.origen.nodo === archivo.id);
+    expect(consumidores.length).toBeGreaterThanOrEqual(3);
+    const etapa = plan.etapas.find((e) => e.titulo === 'Transcripción');
+    expect(etapa?.idNodo).toBe(archivo.id);
+    expect(etapa?.detalle).toContain('se omite Whisper');
   });
 
   it('el nodo final es el último de la cadena según los módulos', () => {
@@ -311,11 +351,13 @@ describe('planificarGrafoExpres — las 64 combinaciones', () => {
     expect(por('colocacion-sfx').parametros.gananciaSfxDb).toBe(preset.sfx.gananciaSfxDb);
     expect(por('colocacion-sfx').parametros.desplazamientoMs).toBe(preset.sfx.desplazamientoMs);
     expect(por('asignacion-musica').parametros.pista).toBe(ID_MUSICA);
+    expect(por('asignacion-musica').parametros.variarPorTension).toBe(preset.musica.variarPorTension);
     expect(por('asignacion-musica').parametros.gananciaMusicaDb).toBe(preset.musica.gananciaMusicaDb);
     expect(por('asignacion-musica').parametros.ducking).toBe(preset.musica.ducking);
     expect(por('asignacion-musica').parametros.gananciaDuckingDb).toBe(preset.musica.gananciaDuckingDb);
-    expect(por('ganancia').parametros.modo).toBe('normalizar_pico');
-    expect(por('ganancia').parametros.objetivoDbfs).toBe(preset.masterizado.objetivoDbfs);
+    expect(por('ganancia').parametros.modo).toBe('normalizar_sonoridad');
+    expect(por('ganancia').parametros.objetivoRmsDb).toBe(preset.masterizado.objetivoRmsDb);
+    expect(por('ganancia').parametros.picoMaximoDbfs).toBe(preset.masterizado.picoMaximoDbfs);
   });
 
   it('las etapas siguen el orden del tejido y declaran su módulo', () => {

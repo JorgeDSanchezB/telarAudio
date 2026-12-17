@@ -94,7 +94,7 @@ Estados: `pendiente | en_progreso | completado | error | cancelado`. En `error` 
 
 ### DELETE /api/v1/limpieza-ruido/trabajos/{id}
 
-- **204** siempre que el trabajo exista (cancela si vive; idempotente sobre terminales). **404** si nunca existió.
+- **204** siempre que el trabajo exista. Si el trabajo está **en curso** lo cancela y borra sus archivos al detenerse (el registro queda como `cancelado` hasta su TTL). Si ya está en estado **terminal**, lo borra de verdad: registro y carpeta en disco. Es lo que hace el cliente al consumir el resultado (ADR-020). **404** si nunca existió.
 
 ### Capacidad `transcodificar` (rescate de códecs no soportados)
 
@@ -103,7 +103,7 @@ Mismo protocolo exacto bajo `/api/v1/transcodificar/trabajos`, con dos diferenci
 - `parametros` debe ser `{}` (sin opciones): **422** `PARAMETROS_INVALIDOS` si llega cualquier clave.
 - El resultado es `audio/wav` PCM 16 bits a `TELAR_TASA_SALIDA_HZ` (48 kHz) **conservando los canales originales** (la limpieza fuerza mono; el rescate no topa nada). Con entrada de vídeo (p. ej. 3gp de mensajeros) descarta la pista de vídeo (`-vn`).
 
-Cada capacidad tiene su propio gestor de trabajos (colas, TTL y listados aislados), y comparten limitador de tasa. La ruta la usa el cliente automáticamente cuando `decodeAudioData` falla y ffmpeg.wasm no está disponible (ver `packages/app/src/estado/almacen.ts`, `rescatarAWav`).
+Cada capacidad tiene su propio gestor de trabajos (colas y listados aislados; TTL de 30 min por defecto y cupo de disco de 6 GB compartido entre las tres capacidades: al crear un trabajo se evictan los terminales más antiguos y, si no cabe, se responde **507** `ALMACENAMIENTO_LLENO`, temporal y reintentable). Al arrancar, el backend borra las carpetas de trabajos que quedaron de una ejecución anterior (ADR-020). La ruta la usa el cliente automáticamente cuando `decodeAudioData` falla y ffmpeg.wasm no está disponible (ver `packages/app/src/estado/almacen.ts`, `rescatarAWav`).
 
 ### Capacidad `transcripcion` (Whisper, resultado JSON)
 
@@ -113,7 +113,7 @@ Mismo protocolo bajo `/api/v1/transcripcion/trabajos`, con diferencias:
 - El resultado es `application/json` (`transcripcion.json`), no WAV: el cliente lo registra en el almacén de datos de la sesión (`ServicioRegistroDatos`) y viaja por las aristas como `{tipo:'dato', idDato, tipoDato:'transcripcion/v1'}`.
 - Cuerpo del resultado: `{tipoDato, idioma, modelo, duracionMs, segmentos: [{inicioMs, finMs, texto, palabras: [{palabra, inicioMs, finMs}]}], estadisticas}`.
 - Fallos propios: **503** `MODELO_NO_DESCARGADO` (configuración), **422** `AUDIO_SIN_VOZ` / `AUDIO_ILEGIBLE` (validación), **500** `MODELO_CORRUPTO` / `WHISPER_NO_INSTALADO` (configuración).
-- El modelo se carga bajo demanda con caché LRU de 1 modelo; la transcripción va por bloques reanudables (`TELAR_TRANSCRIPCION_BLOQUE_S`, 300 s por defecto) con progreso por bloque.
+- El modelo se carga bajo demanda y, por defecto, se libera al terminar cada transcripción (`TELAR_WHISPER_LIBERAR_TRAS_USO`, ADR-020); la transcripción va por bloques reanudables (`TELAR_TRANSCRIPCION_BLOQUE_S`, 300 s por defecto) con progreso por bloque.
 
 ### CORS
 

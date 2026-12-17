@@ -25,14 +25,16 @@ from .routers.ruido import crear_router_ruido
 from .routers.salud import crear_router_salud
 from .routers.transcodificar import crear_router_transcodificar
 from .routers.transcripcion import crear_router_transcripcion
-from .trabajos import GestorTrabajos
+from .trabajos import GestorTrabajos, barrer_huerfanos
 from .whisper import ServicioTranscripcion
 
 
-async def _bucle_limpieza(gestor: GestorTrabajos) -> None:
+async def _bucle_limpieza(gestores: list[GestorTrabajos], ajustes: Ajustes) -> None:
     while True:
-        await asyncio.sleep(60)
-        gestor.limpiar_vencidos()
+        await asyncio.sleep(ajustes.intervalo_limpieza_s)
+        for gestor in gestores:
+            gestor.limpiar_vencidos()
+        barrer_huerfanos(gestores, ajustes.huerfanos_antiguedad_s)
 
 
 def crear_app(
@@ -49,21 +51,24 @@ def crear_app(
     gestor = GestorTrabajos(ajustes, servicio)
     gestor_transcodificar = GestorTrabajos(ajustes, servicio_transcodificar)
     gestor_transcripcion = GestorTrabajos(ajustes, servicio_transcripcion)
+    gestores = [gestor, gestor_transcodificar, gestor_transcripcion]
+    # Los tres comparten `dir_datos/trabajos`: el cupo de disco y el barrido de
+    # huérfanos se calculan sobre todos a la vez.
+    for uno in gestores:
+        uno.pares = gestores
     limitador = LimitadorTasa(ajustes.capacidad_tasa, ajustes.recarga_tasa_por_minuto)
 
     @contextlib.asynccontextmanager
     async def _ciclo_vida(aplicacion: FastAPI) -> AsyncIterator[None]:
-        tarea_limpieza = asyncio.create_task(_bucle_limpieza(gestor))
-        tarea_limpieza_transcodificar = asyncio.create_task(_bucle_limpieza(gestor_transcodificar))
-        tarea_limpieza_transcripcion = asyncio.create_task(_bucle_limpieza(gestor_transcripcion))
+        # Los trabajos viven en memoria: cualquier carpeta que quede al
+        # arrancar es huérfana de una ejecución anterior (reinicio o cierre
+        # brusco) y se borra de inmediato para no acumular gigabytes en disco.
+        barrer_huerfanos(gestores, 0.0)
+        tarea_limpieza = asyncio.create_task(_bucle_limpieza(gestores, ajustes))
         yield
         tarea_limpieza.cancel()
-        tarea_limpieza_transcodificar.cancel()
-        tarea_limpieza_transcripcion.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await tarea_limpieza
-            await tarea_limpieza_transcodificar
-            await tarea_limpieza_transcripcion
 
     aplicacion = FastAPI(
         title="Telar Audio — backend opcional",

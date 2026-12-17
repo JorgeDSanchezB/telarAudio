@@ -1,6 +1,8 @@
 # Pendiente — Nodo `colocacion-sfx`
 
-**Estado: IMPLEMENTADO (v1).** Nodo `colocacion-sfx`: diccionario en `catalogos.sfx` (migración del FORMATO de `sfx_config.json`; los 381 términos originales y la biblioteca de 37 SFX del repo no se redistribuyen: el catálogo por defecto trae 6 efectos SINTÉTICOS originales en `public/sfx/`), colocación al fin exacto de la palabra, dato de colocaciones activable por interruptor. Añade tus propios WAV y términos en la configuración.
+**Estado: IMPLEMENTADO (v1).** Nodo `colocacion-sfx`: diccionario en `catalogos.sfx` (el catálogo por defecto trae los 37 efectos reales de `sources/` en `public/sfx/*.mp3`, normalizados; `SFX_DEFECTO` queda solo como respaldo sin configuración), colocación al fin exacto de la palabra, dato de colocaciones activable por interruptor. Añade tus propios archivos y términos en la configuración.
+
+Regla de disparo: **una palabra suelta basta** (no hace falta frase). La palabra se normaliza (minúsculas, sin puntuación ni tildes) y se compara con los términos del catálogo con tolerancia de plural (`+s` / `+es`): «magico», «mágico» y «mágicos» disparan Destello mágico. Si una palabra coincide con varios efectos («trueno» → Trueno cercano y Trueno lejano; «rugido» → bestia y dragón) suena **uno solo**, de forma determinista y alternando entre apariciones (nunca los dos a la vez). `audio.sfx.separacionMinimaMs` (global, 4000 ms por defecto; un efecto puede alargarlo con `separacionMinimaMs`) impide que un mismo efecto o sus variantes vuelvan a sonar antes de ese margen — evita dobles golpes en frases como «destello mágico» y reinicios de ambientes largos (`lluvia-constante` usa 30 s).
 
 ## Motivo del aplazamiento
 

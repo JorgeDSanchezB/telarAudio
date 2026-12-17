@@ -8,7 +8,7 @@
  * decodificado en memoria (ver docs/arquitectura/05-renderizado.md).
  */
 
-import { ErrorValidacion } from '@telar/motor';
+import { ErrorConfiguracion, ErrorValidacion } from '@telar/motor';
 import type { ServicioAudio } from '@telar/motor';
 
 export type ProveedorBytesActivo = (idActivo: string) => Promise<Blob>;
@@ -66,6 +66,26 @@ export class DecodificadorAudio implements ServicioAudio {
     if (enCache) {
       return enCache;
     }
+    if (idActivo.startsWith('remoto-')) {
+      throw new ErrorConfiguracion({
+        codigo: 'ACTIVO_REMOTO_LARGO',
+        mensaje: `El activo ${idActivo} es un audio largo gestionado por trozos en el backend.`,
+        mensajeUsuario:
+          'Este audio es demasiado largo para decodificarlo entero en el navegador. Procesalo en el Modo Exprés ' +
+          '(se teje por trozos) o trabaja con un fragmento más corto en el Modo Estudio.',
+        reintentable: false,
+      });
+    }
+    if (idActivo.startsWith('troceado-')) {
+      throw new ErrorConfiguracion({
+        codigo: 'ACTIVO_TROCEADO_NO_EDITABLE',
+        mensaje: `El activo ${idActivo} es un episodio tejido por trozos (demasiado grande para decodificar).`,
+        mensajeUsuario:
+          'Este episodio se tejó por trozos y es demasiado grande para abrirlo entero en el navegador. ' +
+          'Puedes escucharlo y descargarlo desde el Modo Exprés; para editarlo en el estudio usa un fragmento más corto.',
+        reintentable: false,
+      });
+    }
     const blob = await this.obtenerBytes(idActivo);
     const bytes = await blob.arrayBuffer();
     return this.decodificarBytes(bytes, idActivo);
@@ -74,6 +94,11 @@ export class DecodificadorAudio implements ServicioAudio {
   /** Precarga un buffer ya decodificado bajo un id (tras subidas o renders). */
   registrarEnCache(idActivo: string, buffer: AudioBuffer): void {
     this.cache.set(idActivo, buffer);
+  }
+
+  /** Suelta el buffer decodificado de un activo (al eliminarlo de la biblioteca). */
+  olvidar(idActivo: string): void {
+    this.cache.delete(idActivo);
   }
 
   /**
